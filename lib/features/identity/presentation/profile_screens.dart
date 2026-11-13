@@ -1,0 +1,267 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../../core/domain/failure.dart';
+import '../../../core/presentation/ui.dart';
+import '../application/manage_profile.dart';
+import '../domain/identity.dart';
+import 'session_view_model.dart';
+
+class AccountScreen extends StatelessWidget {
+  const AccountScreen(this.model, this.social, {super.key});
+  final SessionViewModel model;
+  final SocialViewModel social;
+
+  @override
+  Widget build(BuildContext context) {
+    final account = model.session!.account;
+    return Screen(
+      account.isBrand ? 'Cuenta de empresa' : 'Perfil de creador',
+      embedded: true,
+      children: [
+        Panel(
+          account.name,
+          icon: account.isBrand
+              ? Icons.business_outlined
+              : Icons.person_outline,
+          tint: true,
+          children: [
+            Text(account.isBrand ? 'Empresa' : 'Creador'),
+            Text(
+              'Estado · ${account.status == 'ACTIVE' ? 'Activa' : account.status}',
+            ),
+          ],
+        ),
+        if (!account.isBrand) ...[
+          ActionButton(
+            'Editar perfil',
+            () => openPage(context, ProfileEditor(model)),
+          ),
+          ActionButton(
+            'Cuentas sociales',
+            () => openPage(context, SocialScreen(social)),
+            secondary: true,
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class ProfileEditor extends StatefulWidget {
+  const ProfileEditor(this.model, {super.key});
+  final SessionViewModel model;
+
+  @override
+  State<ProfileEditor> createState() => _ProfileEditorState();
+}
+
+class _ProfileEditorState extends State<ProfileEditor>
+    with FormStateActions<ProfileEditor> {
+  late final profile = ManageProfile(
+    widget.model.authentication.identity,
+    widget.model.session!.token,
+  );
+  static const labels = [
+    'Nombre público',
+    'Biografía',
+    'Nicho',
+    'Descripción de audiencia',
+    'Ubicación',
+  ];
+  final entries = List.generate(labels.length, (_) => TextEditingController());
+  bool loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  void show(CreatorProfile value) {
+    final values = [
+      value.name,
+      value.biography,
+      value.niche,
+      value.audience,
+      value.location,
+    ];
+    for (var index = 0; index < values.length; index++) {
+      entries[index].text = values[index];
+    }
+    setState(() => loaded = true);
+  }
+
+  Future<void> load() => run(() async {
+    final value = await profile.load();
+    if (mounted) show(value);
+  });
+
+  Future<void> save() => run(() async {
+    final values = entries.map((c) => c.text.trim()).toList();
+    final saved = await profile.save(
+      CreatorProfile(
+        name: values[0],
+        biography: values[1],
+        niche: values[2],
+        audience: values[3],
+        location: values[4],
+      ),
+    );
+    if (!mounted) return;
+    show(saved);
+    notify(context, 'Perfil actualizado.');
+    await widget.model.refreshAccount();
+  });
+
+  @override
+  void dispose() {
+    for (final entry in entries) {
+      entry.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Screen(
+    'Editar perfil de creador',
+    children: [
+      ...feedback,
+      if (loaded) ...[
+        for (var index = 0; index < labels.length; index++)
+          Entry(
+            labels[index],
+            entries[index],
+            lines: [1, 3].contains(index) ? 3 : 1,
+            enabled: !busy,
+          ),
+        ActionButton('Guardar perfil', busy ? null : save),
+      ],
+      ActionButton(
+        loaded ? 'Descartar cambios y recargar' : 'Volver a cargar',
+        busy ? null : load,
+        secondary: true,
+      ),
+    ],
+  );
+}
+
+class SocialViewModel extends ChangeNotifier {
+  SocialViewModel(this.identity, this.token);
+  final IdentityRepository identity;
+  final String token;
+  final pending = <SocialPlatform, SocialAuthorization>{};
+  String? status;
+  bool _disposed = false;
+
+  Future<List<SocialAccount>> load() => identity.socialAccounts(token);
+
+  Future<void> authorize(SocialPlatform platform) async {
+    final attempt = await identity.authorize(token, platform);
+    if (_disposed) return;
+    pending[platform] = attempt;
+    notifyListeners();
+    await reopen(attempt);
+  }
+
+  Future<void> reopen(SocialAuthorization attempt) async {
+    if (!await launchUrl(attempt.url, mode: LaunchMode.externalApplication)) {
+      throw const Failure('No se pudo abrir el navegador.');
+    }
+  }
+
+  Future<void> check(String id) async {
+    final result = await identity.authorizationStatus(token, id);
+    if (_disposed) return;
+    status = 'Estado de autorización · $result';
+    if ([
+      'SUCCEEDED',
+      'FAILED',
+      'EXPIRED',
+      'CANCELLED',
+      'REJECTED',
+    ].contains(result)) {
+      pending.removeWhere((_, attempt) => attempt.id == id);
+    }
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}
+
+class SocialScreen extends StatefulWidget {
+  const SocialScreen(this.model, {super.key});
+  final SocialViewModel model;
+
+  @override
+  State<SocialScreen> createState() => _SocialScreenState();
+}
+
+class _SocialScreenState extends State<SocialScreen>
+    with FormStateActions<SocialScreen> {
+  late Future<List<SocialAccount>> accounts;
+  void reload() => setState(() => accounts = widget.model.load());
+
+  @override
+  void initState() {
+    super.initState();
+    accounts = widget.model.load();
+    widget.model.addListener(reload);
+  }
+
+  @override
+  void dispose() {
+    widget.model.removeListener(reload);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Screen(
+    'Cuentas sociales',
+    children: [
+      ...feedback,
+      if (widget.model.status != null) Notice(widget.model.status!),
+      AsyncContent(
+        accounts,
+        (items) => [
+          if (items.isEmpty) const Notice('Todavía no hay cuentas vinculadas.'),
+          for (final account in items)
+            Panel(
+              account.platform,
+              children: [
+                if (account.username.isNotEmpty) Text(account.username),
+                Text(account.status),
+              ],
+            ),
+        ],
+        retry: reload,
+      ),
+      for (final platform in SocialPlatform.values)
+        Panel(
+          platform.label,
+          children: [
+            if (widget.model.pending[platform] case final attempt?) ...[
+              ActionButton(
+                'Verificar autorización',
+                busy ? null : () => run(() => widget.model.check(attempt.id)),
+              ),
+              ActionButton(
+                'Volver al navegador',
+                busy ? null : () => run(() => widget.model.reopen(attempt)),
+                secondary: true,
+              ),
+            ] else
+              ActionButton(
+                'Vincular ${platform.label}',
+                busy ? null : () => run(() => widget.model.authorize(platform)),
+              ),
+          ],
+        ),
+      ActionButton('Actualizar cuentas', busy ? null : reload, secondary: true),
+    ],
+  );
+}

@@ -1,16 +1,207 @@
+import 'dart:async';
+
+import 'package:app_links/app_links.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'app/dependencies.dart';
+import 'app/private_shell.dart';
+import 'core/presentation/ui.dart';
+import 'features/campaign/presentation/campaign_view_model.dart';
+import 'features/identity/application/authentication.dart';
+import 'features/identity/domain/identity.dart';
+import 'features/identity/presentation/auth_screens.dart';
+import 'features/identity/presentation/profile_screens.dart';
+import 'features/identity/presentation/welcome.dart';
+
 void main() {
-  runApp(const MainApp());
+  WidgetsFlutterBinding.ensureInitialized();
+  try {
+    runApp(CollabPro(Dependencies(), AppLinks()));
+  } on Object catch (error) {
+    runApp(
+      MaterialApp(
+        theme: collabTheme(),
+        home: Screen(
+          'Configuración de CollabPro',
+          children: [Notice(errorText(error), error: true)],
+        ),
+      ),
+    );
+  }
 }
 
-class MainApp extends StatelessWidget {
-  const MainApp({super.key});
+class CollabPro extends StatefulWidget {
+  const CollabPro(this.dependencies, this.links, {super.key});
+  final Dependencies dependencies;
+  final AppLinks links;
+
+  @override
+  State<CollabPro> createState() => _CollabProState();
+}
+
+class _CollabProState extends State<CollabPro> {
+  late final StreamSubscription<Uri> links;
+  var navigator = GlobalKey<NavigatorState>();
+  String? _navigationScope;
+  Session? _active;
+  CampaignViewModel? _campaigns;
+  SocialViewModel? _social;
+  Uri? _deferredSocial;
+  Uri? _deferredReset;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.dependencies.session.addListener(sessionChanged);
+    links = widget.links.uriLinkStream.listen(
+      handleLink,
+      onError: (Object _) {},
+    );
+    widget.dependencies.session.restore();
+  }
+
+  void sessionChanged() {
+    final current = widget.dependencies.session.session;
+    if (current?.token != _active?.token ||
+        current?.account.id != _active?.account.id) {
+      _campaigns?.dispose();
+      _social?.dispose();
+      _campaigns = current == null
+          ? null
+          : widget.dependencies.campaigns(current);
+      _social = current == null ? null : widget.dependencies.social(current);
+    }
+    setState(() => _active = current);
+    if (!widget.dependencies.session.restoring) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final reset = _deferredReset;
+        if (reset != null) {
+          _deferredReset = null;
+          handleLink(reset);
+        }
+        final social = _deferredSocial;
+        if (social != null && _social != null) {
+          _deferredSocial = null;
+          handleLink(social);
+        }
+      });
+    }
+  }
+
+  void handleLink(Uri link) {
+    final model = widget.dependencies.session;
+    if (link.host == 'password-reset' && link.scheme == 'collabpro') {
+      final nav = navigator.currentState;
+      if (nav == null || model.restoring) {
+        _deferredReset = link;
+        return;
+      }
+      final token = passwordResetToken(link);
+      openPage(
+        nav.context,
+        token == null
+            ? const Screen(
+                'Enlace inválido',
+                children: [
+                  Notice(
+                    'Solicita un nuevo enlace de recuperación.',
+                    error: true,
+                  ),
+                ],
+              )
+            : AuthScreen(model, AuthForm.reset, token: token),
+      );
+      return;
+    }
+    if (!isCollabProLink(link, 'social-authorization-completed')) return;
+    final parameters = link.queryParametersAll;
+    final values = parameters['authorizationId'];
+    if (parameters.length != 1 || values == null || values.length != 1) return;
+    final id = values.single;
+    if (!RegExp(
+      r'^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$',
+    ).hasMatch(id)) {
+      return;
+    }
+    if (_active == null) {
+      _deferredSocial = link;
+      return;
+    }
+    if (_active!.account.isBrand) return;
+    final nav = navigator.currentState;
+    final social = _social!;
+    if (nav == null) return;
+    openPage(nav.context, SocialScreen(social));
+    unawaited(
+      social.check(id).catchError((Object error) {
+        if (nav.mounted) notify(nav.context, errorText(error));
+      }),
+    );
+  }
+
+  @override
+  void dispose() {
+    links.cancel();
+    widget.dependencies.session.removeListener(sessionChanged);
+    _campaigns?.dispose();
+    _social?.dispose();
+    widget.dependencies.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return const MaterialApp(
-      home: Scaffold(body: Center(child: Text('Hello World!'))),
+    final deps = widget.dependencies;
+    final model = deps.session;
+    final mode = model.restoring
+        ? 'restoring'
+        : model.verificationError != null
+        ? 'verification'
+        : _active == null
+        ? 'public'
+        : 'private';
+    final key = ValueKey('$mode-${_active?.account.id}-${_active?.expiresAt}');
+    if (_navigationScope != key.value) {
+      _navigationScope = key.value;
+      navigator = GlobalKey<NavigatorState>();
+    }
+    return KeyedSubtree(
+      key: key,
+      child: MaterialApp(
+        title: 'CollabPro',
+        debugShowCheckedModeBanner: false,
+        navigatorKey: navigator,
+        theme: collabTheme(),
+        home: switch (mode) {
+          'restoring' => const Screen(
+            'Verificando sesión',
+            children: [LinearProgressIndicator()],
+          ),
+          'verification' => Screen(
+            'Verificar sesión',
+            children: [
+              Notice(
+                errorText(model.verificationError!),
+                error: true,
+                retry: model.restore,
+              ),
+              ActionButton('Cerrar sesión', () async {
+                try {
+                  await model.signOut();
+                } on Object catch (error) {
+                  if (navigator.currentContext case final context?
+                      when context.mounted) {
+                    notify(context, errorText(error));
+                  }
+                }
+              }, secondary: true),
+            ],
+          ),
+          'private' => PrivateShell(deps, _campaigns!, _social!),
+          _ => Welcome(model),
+        },
+      ),
     );
   }
 }
