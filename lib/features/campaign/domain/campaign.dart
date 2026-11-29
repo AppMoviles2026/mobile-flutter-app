@@ -152,6 +152,7 @@ class Campaign {
     required this.basics,
     required this.status,
     required this.acceptsApplications,
+    this.version,
     this.deadline,
     this.compensation,
     this.requirements = const [],
@@ -163,8 +164,40 @@ class Campaign {
   final bool acceptsApplications;
   final DateTime? deadline;
   final Compensation? compensation;
+  final int? version;
   final List<Requirement> requirements;
   final List<Deliverable> deliverables;
+
+  bool matchesConditions(CampaignConditions value) {
+    if (deadline != value.deadline ||
+        compensation?.type != value.compensation.type ||
+        compensation?.amount != value.compensation.amount ||
+        compensation?.currency != value.compensation.currency ||
+        compensation?.description != value.compensation.description ||
+        requirements.length != value.requirements.length ||
+        deliverables.length != value.deliverables.length) {
+      return false;
+    }
+    for (var i = 0; i < requirements.length; i++) {
+      final a = requirements[i], b = value.requirements[i];
+      if (a.description != b.description ||
+          a.mandatory != b.mandatory ||
+          a.rule != b.rule ||
+          a.expected != b.expected) {
+        return false;
+      }
+    }
+    for (var i = 0; i < deliverables.length; i++) {
+      final a = deliverables[i], b = value.deliverables[i];
+      if (a.type != b.type ||
+          a.description != b.description ||
+          a.quantity != b.quantity ||
+          a.deadline != b.deadline) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   bool availableAt(DateTime now) =>
       status == CampaignStatus.open &&
@@ -201,12 +234,16 @@ class Proposal {
     required this.submittedAt,
     required this.confirmed,
     required this.version,
+    this.decidedAt,
+    this.decisionReason,
   });
   final String id, campaignId, title, brand, message;
   final ApplicationStatus status;
   final DateTime submittedAt;
   final Set<String> confirmed;
   final int version;
+  final DateTime? decidedAt;
+  final String? decisionReason;
   bool get editable => status == ApplicationStatus.pending;
   String get statusLabel => switch (status) {
     ApplicationStatus.pending => 'Pendiente',
@@ -226,7 +263,12 @@ abstract interface class CampaignRepository {
   });
   Future<Campaign> details(String id);
   Future<Campaign> create(CampaignBasics basics, String key);
-  Future<Campaign> saveConditions(String id, CampaignConditions conditions);
+  Future<Campaign> updateDraft(String id, CampaignBasics basics, int version);
+  Future<Campaign> saveConditions(
+    String id,
+    CampaignConditions conditions, {
+    int? expectedVersion,
+  });
   Future<Campaign> publish(String id);
   Future<void> discard(String id);
   Future<Campaign> close(String id);

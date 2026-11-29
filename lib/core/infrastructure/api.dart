@@ -76,9 +76,10 @@ class Api {
     } on TimeoutException {
       throw const Failure(
         'El servidor tardó demasiado. Verifica la operación antes de repetirla.',
+        uncertain: true,
       );
     } on http.ClientException {
-      throw const Failure('No se pudo conectar al servidor.');
+      throw const Failure('No se pudo conectar al servidor.', uncertain: true);
     }
   }
 }

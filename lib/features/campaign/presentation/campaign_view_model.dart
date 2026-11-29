@@ -1,3 +1,5 @@
+import '../../campaign/domain/applicant.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
@@ -19,6 +21,9 @@ class CampaignViewModel extends ChangeNotifier {
   final DraftStore drafts;
   final PrepareCampaign prepare;
   final ManageApplications manage;
+  ApplicantRepository? applicants;
+  Future<void> Function(String application)? proposeAgreement;
+
   bool _disposed = false;
   final proposals = <String, ProposalIntent>{};
 

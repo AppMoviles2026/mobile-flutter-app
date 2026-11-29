@@ -8,9 +8,15 @@ import '../domain/identity.dart';
 import 'session_view_model.dart';
 
 class AccountScreen extends StatelessWidget {
-  const AccountScreen(this.model, this.social, {super.key});
+  const AccountScreen(
+    this.model,
+    this.social, {
+    super.key,
+    this.onBusinessProfile,
+  });
   final SessionViewModel model;
   final SocialViewModel social;
+  final VoidCallback? onBusinessProfile;
 
   @override
   Widget build(BuildContext context) {
@@ -32,6 +38,8 @@ class AccountScreen extends StatelessWidget {
             ),
           ],
         ),
+        if (account.isBrand)
+          ActionButton('Editar perfil empresarial', onBusinessProfile),
         if (!account.isBrand) ...[
           ActionButton(
             'Editar perfil',

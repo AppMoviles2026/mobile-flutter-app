@@ -125,6 +125,10 @@ class _ProposalDetailState extends State<ProposalDetail>
               Text('${proposal.brand} • ${proposal.statusLabel}'),
               Text(displayDate(proposal.submittedAt)),
               Text(proposal.message),
+              if (proposal.decidedAt != null)
+                Text('Decisión · ${displayDate(proposal.decidedAt)}'),
+              if (proposal.decisionReason?.isNotEmpty == true)
+                Text(proposal.decisionReason!),
               Text('${proposal.confirmed.length} requisitos confirmados'),
             ],
           ),

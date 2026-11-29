@@ -4,17 +4,16 @@ import 'package:http/http.dart' as http;
 
 import '../core/infrastructure/api.dart';
 import '../core/infrastructure/secure_store.dart';
-import '../features/billing/infrastructure/preview_billing.dart';
+
 import '../features/campaign/infrastructure/remote_campaigns.dart';
 import '../features/campaign/infrastructure/secure_drafts.dart';
 import '../features/campaign/presentation/campaign_view_model.dart';
-import '../features/collaboration/infrastructure/preview_collaboration.dart';
+
 import '../features/identity/application/authentication.dart';
 import '../features/identity/domain/identity.dart';
 import '../features/identity/infrastructure/remote_identity.dart';
 import '../features/identity/presentation/profile_screens.dart';
 import '../features/identity/presentation/session_view_model.dart';
-import '../features/performance/infrastructure/preview_results.dart';
 
 class Dependencies {
   Dependencies({http.Client? client}) : client = client ?? http.Client() {
@@ -37,10 +36,6 @@ class Dependencies {
   late final Api api;
   late final RemoteIdentity identity;
   late final SessionViewModel session;
-
-  final collaboration = const PreviewCollaboration();
-  final billing = const PreviewBilling();
-  final results = const PreviewResults();
 
   CampaignViewModel campaigns(Session session) {
     final remote = RemoteCampaigns(api, session.token);

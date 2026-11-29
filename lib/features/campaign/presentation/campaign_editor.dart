@@ -60,7 +60,13 @@ class _CampaignEditorState extends State<CampaignEditor>
           const CampaignBasics('', '', '', '', '', '');
       final previous = selected?.conditions;
       final offer = previous?.compensation ?? existing?.compensation;
-      draft = selected ?? CampaignDraft(basics, id: existing?.id);
+      draft =
+          selected ??
+          CampaignDraft(
+            basics,
+            id: existing?.id,
+            serverVersion: existing?.version,
+          );
       compensation = offer?.type ?? CompensationType.cash;
       final deadline = previous?.deadline ?? existing?.deadline;
       final values = {
@@ -163,6 +169,8 @@ class _CampaignEditorState extends State<CampaignEditor>
           CampaignDraft(
             basics,
             id: current.id,
+            serverVersion: current.serverVersion,
+            pendingMetadata: current.pendingMetadata,
             creationKey: current.creationKey,
             startedAt: current.startedAt,
             conditions: goal == PreparationGoal.basics
@@ -219,11 +227,46 @@ class _CampaignEditorState extends State<CampaignEditor>
 
   @override
   Widget build(BuildContext context) {
-    final locked = draft?.id != null || draft?.creationKey != null;
+    final locked = draft?.creationKey != null;
     return Screen(
       terms ? 'Condiciones de la campaña' : 'Datos de la campaña',
       children: [
         ...feedback,
+        if (!loading && draft?.id != null)
+          ActionButton(
+            'Cargar versión guardada de la campaña',
+            busy
+                ? null
+                : () => run(() async {
+                    final value = await widget.model.campaigns.details(
+                      draft!.id!,
+                    );
+                    final previous = draft!;
+                    await widget.model.drafts.save(
+                      CampaignDraft(
+                        previous.basics,
+                        id: value.id,
+                        serverVersion: value.version,
+                        conditions: previous.conditions,
+                      ),
+                    );
+                    if (context.mounted) {
+                      setState(() {
+                        draft = CampaignDraft(
+                          previous.basics,
+                          id: value.id,
+                          serverVersion: value.version,
+                          conditions: previous.conditions,
+                        );
+                      });
+                      notify(
+                        context,
+                        'Versión actual cargada. Tus ediciones se conservaron para volver a guardarlas.',
+                      );
+                    }
+                  }),
+            secondary: true,
+          ),
         if (!loading && !terms) ...[
           for (final label in [
             'Título',
@@ -241,7 +284,12 @@ class _CampaignEditorState extends State<CampaignEditor>
                 : () => run(() async {
                     basics.validate();
                     if (!locked) {
-                      final next = CampaignDraft(basics);
+                      final next = CampaignDraft(
+                        basics,
+                        id: draft?.id,
+                        serverVersion: draft?.serverVersion,
+                        conditions: draft?.conditions,
+                      );
                       await widget.model.drafts.save(next);
                       draft = next;
                     }

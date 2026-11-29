@@ -18,6 +18,8 @@ class SecureDrafts implements DraftStore {
     return CampaignDraft(
       CampaignCodec.basics(data['basics'] as Json),
       id: data['id'] as String?,
+      serverVersion: data['serverVersion'] as int?,
+      pendingMetadata: data['pendingMetadata'] == true,
       creationKey: data['creationKey'] as String?,
       startedAt: DateTime.tryParse(data['startedAt'] as String? ?? ''),
       conditions: data['conditions'] == null
@@ -32,6 +34,8 @@ class SecureDrafts implements DraftStore {
     jsonEncode({
       'basics': CampaignCodec.basicsBody(draft.basics),
       'id': draft.id,
+      'serverVersion': draft.serverVersion,
+      'pendingMetadata': draft.pendingMetadata,
       'creationKey': draft.creationKey,
       'startedAt': draft.startedAt?.toIso8601String(),
       'conditions': draft.conditions == null

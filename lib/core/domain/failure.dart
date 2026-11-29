@@ -1,6 +1,12 @@
 class Failure implements Exception {
-  const Failure(this.message, {this.status, this.fields = const {}});
+  const Failure(
+    this.message, {
+    this.status,
+    this.fields = const {},
+    this.uncertain = false,
+  });
   final String message;
+  final bool uncertain;
   final int? status;
   final Map<String, String> fields;
 

@@ -10,11 +10,15 @@ class CampaignDraft {
     this.id,
     this.creationKey,
     this.startedAt,
+    this.serverVersion,
+    this.pendingMetadata = false,
   });
   final CampaignBasics basics;
   final CampaignConditions? conditions;
   final String? id, creationKey;
   final DateTime? startedAt;
+  final int? serverVersion;
+  final bool pendingMetadata;
 }
 
 abstract interface class DraftStore {
@@ -60,6 +64,7 @@ class PrepareCampaign {
     }
 
     var id = draft.id;
+    var version = draft.serverVersion;
     if (id == null) {
       final started = draft.startedAt ?? now();
       if (now().difference(started) >= const Duration(hours: 24)) {
@@ -87,9 +92,16 @@ class PrepareCampaign {
       }
       _verify(created, created.id);
       id = created.id;
+      version = created.version;
     }
     await store.save(
-      CampaignDraft(draft.basics, conditions: conditions, id: id),
+      CampaignDraft(
+        draft.basics,
+        conditions: conditions,
+        id: id,
+        serverVersion: version,
+        pendingMetadata: draft.pendingMetadata,
+      ),
     );
     var current = await repository.details(id);
     _verify(current, id);
@@ -101,9 +113,71 @@ class PrepareCampaign {
     if (current.status != CampaignStatus.draft) {
       throw const Failure('La campaña ya no es un borrador.');
     }
+    bool sameBasics(CampaignBasics a, CampaignBasics b) =>
+        a.title == b.title &&
+        a.objective == b.objective &&
+        a.description == b.description &&
+        a.category == b.category &&
+        a.audience == b.audience &&
+        a.location == b.location;
+    if (draft.pendingMetadata &&
+        sameBasics(current.basics, draft.basics) &&
+        version != null &&
+        current.version == version + 1) {
+      version = current.version;
+    }
+    if (!sameBasics(current.basics, draft.basics)) {
+      if (version == null || current.version != version) {
+        throw const Failure(
+          'Hay cambios recientes en el borrador. Recarga la campaña antes de reaplicar tus ediciones.',
+          status: 409,
+        );
+      }
+      await store.save(
+        CampaignDraft(
+          draft.basics,
+          conditions: conditions,
+          id: id,
+          serverVersion: version,
+          pendingMetadata: true,
+        ),
+      );
+      current = await repository.updateDraft(id, draft.basics, version);
+      _verify(current, id);
+      version = current.version;
+    }
+    await store.save(
+      CampaignDraft(
+        draft.basics,
+        conditions: conditions,
+        id: id,
+        serverVersion: version,
+      ),
+    );
     if (goal == PreparationGoal.basics) return current;
     conditions!.validate(now());
-    current = await repository.saveConditions(id, conditions);
+    if (!current.matchesConditions(conditions) &&
+        (version == null || current.version != version)) {
+      throw const Failure(
+        'Hay cambios recientes en las condiciones. Recarga el borrador.',
+        status: 409,
+      );
+    }
+    if (!current.matchesConditions(conditions)) {
+      current = await repository.saveConditions(
+        id,
+        conditions,
+        expectedVersion: current.version,
+      );
+    }
+    await store.save(
+      CampaignDraft(
+        draft.basics,
+        conditions: conditions,
+        id: id,
+        serverVersion: current.version,
+      ),
+    );
     _verify(current, id);
     if (goal == PreparationGoal.conditions) return current;
     try {

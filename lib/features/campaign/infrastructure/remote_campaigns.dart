@@ -95,13 +95,31 @@ class RemoteCampaigns implements CampaignRepository, ApplicationRepository {
   );
 
   @override
-  Future<Campaign> saveConditions(String id, CampaignConditions conditions) =>
-      _campaign(
-        '${_campaignPath(id)}/conditions',
-        method: 'PUT',
-        body: CampaignCodec.conditionsBody(conditions),
-      );
+  Future<Campaign> saveConditions(
+    String id,
+    CampaignConditions conditions, {
+    int? expectedVersion,
+  }) => _campaign(
+    '${_campaignPath(id)}/conditions',
+    method: 'PUT',
+    body: {
+      ...CampaignCodec.conditionsBody(conditions),
+      "expectedVersion": ?expectedVersion,
+    },
+  );
 
+  @override
+  Future<Campaign> updateDraft(String id, CampaignBasics basics, int version) =>
+      _campaign(
+        _campaignPath(id),
+        method: 'PATCH',
+        body: {
+          ...CampaignCodec.basicsBody(basics),
+          'description': basics.description,
+          'location': basics.location,
+          'expectedVersion': version,
+        },
+      );
   @override
   Future<Campaign> publish(String id) =>
       _campaign('${_campaignPath(id)}/publication', method: 'POST');

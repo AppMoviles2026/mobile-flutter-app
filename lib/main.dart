@@ -1,3 +1,7 @@
+import 'app/connected_workspace.dart';
+import 'features/billing/application/paypal_links.dart';
+import 'features/billing/presentation/sandbox_screen.dart';
+
 import 'dart:async';
 
 import 'package:app_links/app_links.dart';
@@ -48,6 +52,7 @@ class _CollabProState extends State<CollabPro> {
   SocialViewModel? _social;
   Uri? _deferredSocial;
   Uri? _deferredReset;
+  Uri? _deferredBilling;
 
   @override
   void initState() {
@@ -80,6 +85,11 @@ class _CollabProState extends State<CollabPro> {
           _deferredReset = null;
           handleLink(reset);
         }
+        final billing = _deferredBilling;
+        if (billing != null && _active != null) {
+          _deferredBilling = null;
+          handleLink(billing);
+        }
         final social = _deferredSocial;
         if (social != null && _social != null) {
           _deferredSocial = null;
@@ -91,6 +101,34 @@ class _CollabProState extends State<CollabPro> {
 
   void handleLink(Uri link) {
     final model = widget.dependencies.session;
+    final returned = paypalReturn(link);
+    if (returned != null) {
+      if (_active == null ||
+          model.restoring ||
+          navigator.currentState == null) {
+        _deferredBilling = link;
+        return;
+      }
+      final connected = ConnectedWorkspace(widget.dependencies, _active!);
+      openPage(
+        navigator.currentState!.context,
+        returned.host == 'compensation-return'
+            ? CompensationScreen(
+                connected.billing,
+                returned.id,
+                _active!.account.isBrand,
+              )
+            : connected.billingScreen(
+                authorization: returned.host == 'billing-return'
+                    ? returned.id
+                    : null,
+                subscription: returned.host == 'subscription-return'
+                    ? returned.id
+                    : null,
+              ),
+      );
+      return;
+    }
     if (link.host == 'password-reset' && link.scheme == 'collabpro') {
       final nav = navigator.currentState;
       if (nav == null || model.restoring) {

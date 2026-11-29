@@ -1,3 +1,5 @@
+import 'applicant_screens.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/domain/failure.dart';
@@ -301,6 +303,20 @@ class _CampaignDetailState extends State<CampaignDetail>
                 Text(item.compensation!.description),
             ],
           ),
+          if (widget.brand && widget.model.applicants != null)
+            ActionButton(
+              'Ver postulantes',
+              () => openPage(
+                context,
+                ApplicantsScreen(
+                  widget.model.applicants!,
+                  item.id,
+                  (application) =>
+                      widget.model.proposeAgreement?.call(application),
+                ),
+              ),
+              secondary: true,
+            ),
           if (widget.brand && item.status == CampaignStatus.draft) ...[
             ActionButton(
               'Editar condiciones',

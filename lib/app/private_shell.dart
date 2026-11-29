@@ -5,7 +5,8 @@ import '../features/campaign/domain/campaign.dart';
 import '../features/campaign/presentation/campaign_screens.dart';
 import '../features/campaign/presentation/campaign_view_model.dart';
 import '../features/campaign/presentation/proposal_screens.dart';
-import '../features/collaboration/presentation/collaboration_screens.dart';
+import 'connected_workspace.dart';
+import '../features/identity/presentation/business_profile_screen.dart';
 import '../features/identity/domain/identity.dart';
 import '../features/identity/presentation/profile_screens.dart';
 import 'dependencies.dart';
@@ -28,6 +29,19 @@ class PrivateShell extends StatefulWidget {
 class _PrivateShellState extends State<PrivateShell>
     with FormStateActions<PrivateShell> {
   int tab = 0;
+  late final connected = ConnectedWorkspace(
+    widget.dependencies,
+    widget.dependencies.session.session!,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    widget.campaigns.applicants = connected.applicants;
+    widget.campaigns.proposeAgreement = (application) async {
+      await connected.collaborationScreen.propose(context, application);
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -61,18 +75,24 @@ class _PrivateShellState extends State<PrivateShell>
           ),
           body: switch (tab) {
             1 => CampaignList(widget.campaigns, brand),
-            2 => CollaborationsPreview(
-              deps.collaboration,
-              deps.billing,
-              deps.results,
-              brand,
+            2 => connected.collaborationScreen,
+            3 => AccountScreen(
+              deps.session,
+              widget.social,
+              onBusinessProfile: () => openPage(
+                context,
+                BusinessProfileScreen(
+                  connected.businessProfile,
+                  deps.session.refreshAccount,
+                ),
+              ),
             ),
-            3 => AccountScreen(deps.session, widget.social),
             _ => Dashboard(
               account,
               widget.campaigns,
               () => setState(() => tab = 1),
               () => setState(() => tab = 3),
+              () => openPage(context, connected.billingScreen()),
             ),
           },
           bottomNavigationBar: NavigationBar(
@@ -108,12 +128,13 @@ class Dashboard extends StatefulWidget {
     this.account,
     this.model,
     this.openCampaigns,
-    this.openProfile, {
+    this.openProfile,
+    this.openBilling, {
     super.key,
   });
   final Account account;
   final CampaignViewModel model;
-  final VoidCallback openCampaigns, openProfile;
+  final VoidCallback openCampaigns, openProfile, openBilling;
 
   @override
   State<Dashboard> createState() => _DashboardState();
@@ -189,6 +210,11 @@ class _DashboardState extends State<Dashboard> {
             secondary: true,
           ),
         ActionButton('Mi perfil', widget.openProfile, secondary: true),
+        ActionButton(
+          brand ? 'Pagos y suscripción' : 'Cuenta receptora',
+          widget.openBilling,
+          secondary: true,
+        ),
         if (opportunities != null)
           AsyncContent(
             opportunities!,

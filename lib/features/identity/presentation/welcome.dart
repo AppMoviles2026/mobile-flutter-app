@@ -74,14 +74,6 @@ class _WelcomeState extends State<Welcome> {
         () => openPage(context, AuthScreen(widget.model, AuthForm.login)),
         secondary: true,
       ),
-      TextButton(
-        onPressed: () => openPage(context, Contact(english)),
-        child: Text(
-          english
-              ? 'Questions? Contact us →'
-              : '¿Tienes preguntas? Contáctanos →',
-        ),
-      ),
     ],
   );
 }
@@ -166,68 +158,6 @@ class About extends StatelessWidget {
             ),
           ),
           secondary: !steps,
-        ),
-      ],
-    );
-  }
-}
-
-class Contact extends StatefulWidget {
-  const Contact(this.english, {super.key});
-  final bool english;
-
-  @override
-  State<Contact> createState() => _ContactState();
-}
-
-class _ContactState extends State<Contact> {
-  final name = TextEditingController();
-  final email = TextEditingController();
-  final message = TextEditingController();
-  bool? valid;
-
-  @override
-  void dispose() {
-    for (final controller in [name, email, message]) {
-      controller.dispose();
-    }
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final en = widget.english;
-    return Screen(
-      en ? 'Let’s talk' : 'Hablemos',
-      children: [
-        Entry(en ? 'Name' : 'Nombre', name),
-        Entry(
-          en ? 'Email' : 'Correo electrónico',
-          email,
-          type: TextInputType.emailAddress,
-        ),
-        Entry(en ? 'Message' : 'Consulta', message, lines: 4),
-        if (valid == true)
-          Notice(
-            en
-                ? 'Preview. Your message is ready.'
-                : 'Vista previa. Tu consulta está lista.',
-          ),
-        if (valid == false)
-          Notice(
-            en
-                ? 'Enter your name, a valid email and a message.'
-                : 'Completa el nombre, un correo válido y tu consulta.',
-            error: true,
-          ),
-        ActionButton(
-          en ? 'Send message' : 'Enviar consulta',
-          () => setState(
-            () => valid =
-                name.text.trim().isNotEmpty &&
-                email.text.contains('@') &&
-                message.text.trim().isNotEmpty,
-          ),
         ),
       ],
     );

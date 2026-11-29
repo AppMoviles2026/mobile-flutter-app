@@ -103,6 +103,7 @@ class CampaignCodec {
   static Campaign campaign(Json row) => Campaign(
     id: row['id'] as String,
     brandId: row['brandId'] as String,
+    version: row['version'] as int?,
     brandName: row['brandName'] as String? ?? '',
     basics: basics(row),
     status: CampaignStatus.values.byName(
@@ -127,5 +128,7 @@ class CampaignCodec {
     submittedAt: DateTime.parse(row['submittedAt'] as String),
     confirmed: (row['confirmedRequirementIds'] as List).cast<String>().toSet(),
     version: row['version'] as int,
+    decidedAt: DateTime.tryParse(row['decidedAt'] as String? ?? ''),
+    decisionReason: row['decisionReason'] as String?,
   );
 }
