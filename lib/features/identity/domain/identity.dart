@@ -45,6 +45,18 @@ class SocialAuthorization {
   final Uri url;
 }
 
+class SocialAuthorizationResult {
+  const SocialAuthorizationResult(
+    this.id,
+    this.platform,
+    this.status,
+    this.errorCode,
+  );
+  final String id, platform, status;
+  final String? errorCode;
+  bool get terminal => status != 'PENDING';
+}
+
 abstract interface class IdentityRepository {
   Future<Session> signIn(String email, String password);
   Future<void> register(
@@ -60,5 +72,8 @@ abstract interface class IdentityRepository {
   Future<CreatorProfile> saveProfile(String token, CreatorProfile profile);
   Future<List<SocialAccount>> socialAccounts(String token);
   Future<SocialAuthorization> authorize(String token, SocialPlatform platform);
-  Future<String> authorizationStatus(String token, String id);
+  Future<SocialAuthorizationResult> authorizationStatus(
+    String token,
+    String id,
+  );
 }

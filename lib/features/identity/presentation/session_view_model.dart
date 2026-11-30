@@ -14,43 +14,75 @@ class SessionViewModel extends ChangeNotifier {
   String? notice;
   Timer? _expiration;
   bool _disposed = false;
+  int _generation = 0;
+  int get generation => _generation;
+
+  bool _current(int owner) => !_disposed && owner == _generation;
+  bool acceptsToken(String token) =>
+      !_disposed &&
+      (session?.token == token ||
+          (restoring && authentication.verifyingToken == token));
 
   Future<void> restore() async {
+    final owner = ++_generation;
     restoring = true;
     verificationError = null;
     if (!_disposed) notifyListeners();
     try {
-      _setSession(await authentication.restore());
+      final value = await authentication.restore(
+        isCurrent: () => _current(owner),
+      );
+      if (_current(owner)) _setSession(value);
     } on Object catch (error) {
-      verificationError = error;
+      if (_current(owner)) verificationError = error;
     } finally {
-      restoring = false;
-      if (!_disposed) notifyListeners();
+      if (_current(owner)) {
+        restoring = false;
+        notifyListeners();
+      }
     }
   }
 
   Future<void> signIn(String email, String password) async {
-    final value = await authentication.signIn(email, password);
+    final owner = ++_generation;
+    final value = await authentication.signIn(
+      email,
+      password,
+      isCurrent: () => _current(owner),
+    );
+    if (!_current(owner)) return;
     notice = null;
+    verificationError = null;
+    restoring = false;
     _setSession(value);
-    if (!_disposed) notifyListeners();
+    notifyListeners();
   }
 
   Future<void> signOut({String? message}) async {
-    await authentication.signOut();
+    final owner = ++_generation;
     notice = message;
     verificationError = null;
+    restoring = false;
     _setSession(null);
     if (!_disposed) notifyListeners();
+    await authentication.signOut(isCurrent: () => _current(owner));
+  }
+
+  Future<void> invalidateIfCurrent(String token) async {
+    if (_disposed || session?.token != token) return;
+    await signOut(
+      message: 'Tu sesión ya no es válida. Vuelve a iniciar sesión.',
+    );
   }
 
   Future<void> refreshAccount() async {
     final current = session;
+    final owner = _generation;
     if (current == null) return;
     final account = await authentication.identity.account(current.token);
-    if (identical(session, current)) {
+    if (_current(owner) && identical(session, current)) {
       _setSession(Session(account, current.token, current.expiresAt));
-      if (!_disposed) notifyListeners();
+      notifyListeners();
     }
   }
 
@@ -59,10 +91,18 @@ class SessionViewModel extends ChangeNotifier {
     if (_disposed) return;
     session = value;
     if (value != null) {
+      final owner = _generation;
       _expiration = Timer(value.expiresAt.difference(DateTime.now()), () {
-        notice = 'Tu sesión venció. Vuelve a iniciar sesión.';
-        _setSession(null);
-        if (!_disposed) notifyListeners();
+        if (!_current(owner)) return;
+        unawaited(
+          signOut(message: 'Tu sesión venció. Vuelve a iniciar sesión.')
+              .catchError((Object error) {
+                if (!_disposed) {
+                  notice = 'La sesión venció, pero no se pudo eliminar la credencial local. Cierra sesión de nuevo.';
+                  notifyListeners();
+                }
+              }),
+        );
       });
     }
   }
@@ -70,6 +110,7 @@ class SessionViewModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _generation++;
     _expiration?.cancel();
     super.dispose();
   }

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:async';
 
 import '../../../core/application/private_store.dart';
 import '../../../core/domain/failure.dart';
@@ -9,9 +10,27 @@ class Authentication {
   final IdentityRepository identity;
   final PrivateStore store;
   static const _key = 'collabpro.session';
+  String? verifyingToken;
+  Future<void> _storageWork = Future.value();
 
-  Future<Session?> restore() async {
-    final saved = await store.read(_key);
+  Future<T> _stored<T>(Future<T> Function() work) {
+    final next = _storageWork.then((_) => work());
+    _storageWork = next.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return next;
+  }
+
+  void _verify(bool Function()? isCurrent) {
+    if (isCurrent != null && !isCurrent()) {
+      throw const Failure('La sesión cambió.', code: 'SESSION_CHANGED');
+    }
+  }
+
+  Future<Session?> restore({bool Function()? isCurrent}) async {
+    final saved = await _stored(() => store.read(_key));
+    _verify(isCurrent);
     if (saved == null) return null;
     final String token;
     final DateTime expires;
@@ -20,35 +39,48 @@ class Authentication {
       token = data['token'] as String;
       expires = DateTime.parse(data['expiresAt'] as String);
     } on Object {
-      await signOut();
+      await signOut(isCurrent: isCurrent);
       return null;
     }
     if (!expires.isAfter(DateTime.now())) {
-      await signOut();
+      await signOut(isCurrent: isCurrent);
       return null;
     }
     try {
-      return Session(await identity.account(token), token, expires);
+      verifyingToken = token;
+      final account = await identity.account(token);
+      _verify(isCurrent);
+      return Session(account, token, expires);
     } on Failure catch (error) {
       if (error.status != 401 && error.status != 403) rethrow;
-      await signOut();
+      await signOut(isCurrent: isCurrent);
       return null;
+    } finally {
+      if (verifyingToken == token) verifyingToken = null;
     }
   }
 
-  Future<Session> signIn(String email, String password) async {
+  Future<Session> signIn(
+    String email,
+    String password, {
+    bool Function()? isCurrent,
+  }) async {
     _validateEmail(email);
     if (password.trim().isEmpty || password.length > 128) {
       throw const Failure('Ingresa tu contraseña.');
     }
     final session = await identity.signIn(email.trim(), password);
-    await store.write(
-      _key,
-      jsonEncode({
-        'token': session.token,
-        'expiresAt': session.expiresAt.toIso8601String(),
-      }),
-    );
+    await _stored(() async {
+      _verify(isCurrent);
+      await store.write(
+        _key,
+        jsonEncode({
+          'token': session.token,
+          'expiresAt': session.expiresAt.toIso8601String(),
+        }),
+      );
+    });
+    _verify(isCurrent);
     return session;
   }
 
@@ -79,7 +111,10 @@ class Authentication {
     return identity.reset(token, password);
   }
 
-  Future<void> signOut() => store.delete(_key);
+  Future<void> signOut({bool Function()? isCurrent}) => _stored(() {
+    _verify(isCurrent);
+    return store.delete(_key);
+  });
 
   void _validateEmail(String email) {
     final value = email.trim();

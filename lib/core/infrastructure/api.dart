@@ -65,6 +65,7 @@ class Api {
         throw Failure(
           error['message'] as String? ?? 'No se pudo completar la solicitud.',
           status: response.statusCode,
+          code: error['code'] as String?,
           fields: fields is Map
               ? fields.map(
                   (key, value) => MapEntry(key.toString(), value.toString()),

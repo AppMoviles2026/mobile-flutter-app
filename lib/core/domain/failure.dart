@@ -4,8 +4,10 @@ class Failure implements Exception {
     this.status,
     this.fields = const {},
     this.uncertain = false,
+    this.code,
   });
   final String message;
+  final String? code;
   final bool uncertain;
   final int? status;
   final Map<String, String> fields;

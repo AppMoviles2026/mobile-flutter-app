@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 
 import '../core/infrastructure/api.dart';
 import '../core/infrastructure/secure_store.dart';
+import '../core/infrastructure/session_client.dart';
 
 import '../features/campaign/infrastructure/remote_campaigns.dart';
 import '../features/campaign/infrastructure/secure_drafts.dart';
@@ -16,7 +17,13 @@ import '../features/identity/presentation/profile_screens.dart';
 import '../features/identity/presentation/session_view_model.dart';
 
 class Dependencies {
-  Dependencies({http.Client? client}) : client = client ?? http.Client() {
+  Dependencies({http.Client? client}) {
+    this.client = SessionClient(
+      client ?? http.Client(),
+      generation: () => session.generation,
+      acceptsToken: (token) => session.acceptsToken(token),
+      invalidate: (token) => session.invalidateIfCurrent(token),
+    );
     final fallback = !kDebugMode
         ? 'https://unconfigured.invalid/api/v1/'
         : kIsWeb
@@ -31,7 +38,7 @@ class Dependencies {
     session = SessionViewModel(Authentication(identity, storage));
   }
 
-  final http.Client client;
+  late final http.Client client;
   final storage = const SecureStore(FlutterSecureStorage());
   late final Api api;
   late final RemoteIdentity identity;
@@ -47,8 +54,11 @@ class Dependencies {
     );
   }
 
-  SocialViewModel social(Session session) =>
-      SocialViewModel(identity, session.token);
+  SocialViewModel social(Session session) => SocialViewModel(
+    identity,
+    session.token,
+    isActive: () => this.session.acceptsToken(session.token),
+  );
 
   void dispose() {
     session.dispose();

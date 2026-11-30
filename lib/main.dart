@@ -43,7 +43,7 @@ class CollabPro extends StatefulWidget {
   State<CollabPro> createState() => _CollabProState();
 }
 
-class _CollabProState extends State<CollabPro> {
+class _CollabProState extends State<CollabPro> with WidgetsBindingObserver {
   late final StreamSubscription<Uri> links;
   var navigator = GlobalKey<NavigatorState>();
   String? _navigationScope;
@@ -57,6 +57,7 @@ class _CollabProState extends State<CollabPro> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.dependencies.session.addListener(sessionChanged);
     links = widget.links.uriLinkStream.listen(
       handleLink,
@@ -65,10 +66,22 @@ class _CollabProState extends State<CollabPro> {
     widget.dependencies.session.restore();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      final social = _social;
+      if (social != null) unawaited(social.resumePending());
+    }
+  }
+
   void sessionChanged() {
     final current = widget.dependencies.session.session;
     if (current?.token != _active?.token ||
         current?.account.id != _active?.account.id) {
+      if (_active != null) {
+        _deferredSocial = null;
+        _deferredBilling = null;
+      }
       _campaigns?.dispose();
       _social?.dispose();
       _campaigns = current == null
@@ -180,6 +193,7 @@ class _CollabProState extends State<CollabPro> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     links.cancel();
     widget.dependencies.session.removeListener(sessionChanged);
     _campaigns?.dispose();

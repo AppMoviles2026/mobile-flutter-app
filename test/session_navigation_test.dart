@@ -1,5 +1,6 @@
 import 'package:app_links/app_links.dart';
 import 'package:collabpro/app/dependencies.dart';
+import 'package:collabpro/core/domain/failure.dart';
 import 'package:collabpro/features/identity/application/authentication.dart';
 import 'package:collabpro/main.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -48,6 +49,31 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Conecta marcas con talento real'), findsOneWidget);
     expect(find.text('Hola, Maki House', skipOffstage: false), findsNothing);
+  });
+
+  testWidgets('revoked session removes the private navigation stack', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    FlutterSecureStorage.setMockInitialValues({});
+    final dependencies = testDependencies();
+    await tester.pumpWidget(CollabPro(dependencies, AppLinks()));
+    await tester.pumpAndSettle();
+    await dependencies.session.signIn('brand@example.com', 'password');
+    await tester.pumpAndSettle();
+    expect(find.text('Hola, Maki House'), findsOneWidget);
+    await dependencies.session.invalidateIfCurrent('test');
+    await tester.pumpAndSettle();
+    expect(find.text('Conecta marcas con talento real'), findsOneWidget);
+    expect(find.text('Hola, Maki House', skipOffstage: false), findsNothing);
+    expect(await dependencies.storage.read('collabpro.session'), isNull);
+    await expectLater(
+      dependencies.api.request('campaigns/mine', token: 'test'),
+      throwsA(
+        isA<Failure>().having((error) => error.code, 'code', 'SESSION_CHANGED'),
+      ),
+    );
   });
 
   test('validates the password recovery link', () {

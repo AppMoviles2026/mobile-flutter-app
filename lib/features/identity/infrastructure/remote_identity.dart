@@ -149,7 +149,10 @@ class RemoteIdentity implements IdentityRepository {
   }
 
   @override
-  Future<String> authorizationStatus(String token, String id) async {
+  Future<SocialAuthorizationResult> authorizationStatus(
+    String token,
+    String id,
+  ) async {
     final data = await api.request(
       'social-accounts/authorizations/${Uri.encodeComponent(id)}',
       token: token,
@@ -157,6 +160,22 @@ class RemoteIdentity implements IdentityRepository {
     if (data['authorizationId'] != id) {
       throw const Failure('El intento de autorización es inválido.');
     }
-    return data['status'] as String;
+    final status = data['status'] as String;
+    if (![
+      'PENDING',
+      'SUCCEEDED',
+      'FAILED',
+      'EXPIRED',
+      'CANCELLED',
+      'REJECTED',
+    ].contains(status)) {
+      throw const Failure('El estado de autorización es inválido.');
+    }
+    return SocialAuthorizationResult(
+      id,
+      data['platform'] as String,
+      status,
+      data['errorCode'] as String?,
+    );
   }
 }
