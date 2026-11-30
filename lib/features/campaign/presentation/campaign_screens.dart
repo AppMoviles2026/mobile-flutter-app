@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'applicant_screens.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -18,7 +20,8 @@ class CampaignList extends StatefulWidget {
   State<CampaignList> createState() => _CampaignListState();
 }
 
-class _CampaignListState extends State<CampaignList> {
+class _CampaignListState extends State<CampaignList>
+    with WidgetsBindingObserver {
   final query = TextEditingController();
   final category = TextEditingController();
   final location = TextEditingController();
@@ -26,16 +29,35 @@ class _CampaignListState extends State<CampaignList> {
   CampaignSearch filters = const CampaignSearch();
   late Future<PagedResult<Campaign>> items;
   int index = 0;
+  bool get pendingFilters =>
+      !widget.brand &&
+      (query.text.trim() != filters.query ||
+          category.text.trim() != filters.category ||
+          location.text.trim() != filters.location ||
+          compensation != filters.compensation);
+  void edited() => setState(() {});
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        ModalRoute.of(context)?.isCurrent == true) {
+      reload();
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    for (final controller in [query, category, location]) {
+      controller.addListener(edited);
+    }
     items = widget.model.list(widget.brand, filters, index);
     widget.model.addListener(reload);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.model.removeListener(reload);
     for (final controller in [query, category, location]) {
       controller.dispose();
@@ -57,7 +79,47 @@ class _CampaignListState extends State<CampaignList> {
     reload();
   }
 
+  Future<void> startCampaign() async {
+    try {
+      final saved = await widget.model.drafts.load();
+      if (!mounted) return;
+      if (saved?.creationKey != null) {
+        notify(
+          context,
+          'Continúa el borrador local para verificar la creación pendiente.',
+        );
+        return;
+      }
+      if (saved != null) {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('¿Comenzar otra campaña?'),
+            content: const Text(
+              'Se reemplazará la preparación local. Las campañas ya guardadas en el servidor se conservarán.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Volver'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Confirmar'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || confirmed != true) return;
+      }
+      openPage(context, CampaignEditor(widget.model));
+    } on Object catch (failure) {
+      if (mounted) notify(context, errorText(failure));
+    }
+  }
+
   void goToPage(int page) {
+    if (pendingFilters) return;
     index = page;
     reload();
   }
@@ -71,10 +133,7 @@ class _CampaignListState extends State<CampaignList> {
         : 'Encuentra oportunidades para tu contenido.',
     children: [
       if (widget.brand) ...[
-        ActionButton(
-          'Nueva campaña',
-          () => openPage(context, CampaignEditor(widget.model)),
-        ),
+        ActionButton('Nueva campaña', startCampaign),
         ActionButton(
           'Continuar borrador local',
           () => openPage(context, CampaignEditor(widget.model, resume: true)),
@@ -111,6 +170,10 @@ class _CampaignListState extends State<CampaignList> {
           search();
         }, secondary: true),
       ],
+      if (pendingFilters)
+        const Notice(
+          'Los resultados corresponden a los filtros anteriores. Aplica la búsqueda o limpia los cambios para paginar.',
+        ),
       AsyncContent(
         items,
         (page) => [
@@ -125,6 +188,7 @@ class _CampaignListState extends State<CampaignList> {
               ),
             ),
           PageButtons(
+            enabled: !pendingFilters,
             index: page.index,
             hasNext: page.hasNext,
             onPage: goToPage,
@@ -144,9 +208,11 @@ class PageButtons extends StatelessWidget {
     required this.hasNext,
     required this.onPage,
     required this.refresh,
+    this.enabled = true,
   });
   final int index;
   final bool hasNext;
+  final bool enabled;
   final ValueChanged<int> onPage;
   final VoidCallback refresh;
 
@@ -156,11 +222,11 @@ class PageButtons extends StatelessWidget {
     runSpacing: 8,
     children: [
       OutlinedButton(
-        onPressed: index == 0 ? null : () => onPage(index - 1),
+        onPressed: !enabled || index == 0 ? null : () => onPage(index - 1),
         child: const Text('Anterior'),
       ),
       OutlinedButton(
-        onPressed: hasNext ? () => onPage(index + 1) : null,
+        onPressed: enabled && hasNext ? () => onPage(index + 1) : null,
         child: const Text('Siguiente'),
       ),
       IconButton(
@@ -190,7 +256,7 @@ class CampaignCard extends StatelessWidget {
         ].where((value) => value.isNotEmpty).join(' • '),
       ),
       Text(
-        '${campaign.statusLabel} • ${campaign.compensation?.label ?? 'Compensación por definir'}',
+        '${campaign.status == CampaignStatus.open && !campaign.availableAt(DateTime.now()) ? 'No admite postulaciones' : campaign.statusLabel} • ${campaign.compensation?.label ?? 'Compensación por definir'}',
       ),
       if (campaign.deadline != null)
         Text('Postula hasta ${displayDate(campaign.deadline)}'),
@@ -199,21 +265,72 @@ class CampaignCard extends StatelessWidget {
 }
 
 class CampaignDetail extends StatefulWidget {
-  const CampaignDetail(this.model, this.id, {super.key, required this.brand});
+  const CampaignDetail(
+    this.model,
+    this.id, {
+    super.key,
+    required this.brand,
+    this.now = DateTime.now,
+  });
   final CampaignViewModel model;
   final String id;
   final bool brand;
+  final DateTime Function() now;
 
   @override
   State<CampaignDetail> createState() => _CampaignDetailState();
 }
 
 class _CampaignDetailState extends State<CampaignDetail>
-    with FormStateActions<CampaignDetail> {
-  late Future<Campaign> details = widget.model.campaigns.details(widget.id);
+    with FormStateActions<CampaignDetail>, WidgetsBindingObserver {
+  Campaign? current;
+  Timer? _deadline;
+  int _revision = 0;
+  late Future<Campaign> details = load();
+  Future<Campaign> load() async {
+    final revision = ++_revision;
+    final value = await widget.model.campaigns.details(widget.id);
+    if (mounted && revision == _revision) {
+      current = value;
+      _scheduleDeadline();
+    }
+    return value;
+  }
 
-  void reload() =>
-      setState(() => details = widget.model.campaigns.details(widget.id));
+  void _scheduleDeadline() {
+    _deadline?.cancel();
+    final value = current;
+    if (value?.availableAt(widget.now()) != true || value!.deadline == null) {
+      return;
+    }
+    _deadline = Timer(value.deadline!.difference(widget.now()), () {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        ModalRoute.of(context)?.isCurrent == true) {
+      reload();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _revision++;
+    _deadline?.cancel();
+    super.dispose();
+  }
+
+  void reload() => setState(() => details = load());
 
   Future<void> finish(bool discard) async {
     final ok = await showDialog<bool>(
@@ -280,7 +397,7 @@ class _CampaignDetailState extends State<CampaignDetail>
                 const Text('Sin requisitos adicionales.'),
               for (final requirement in item.requirements)
                 Text(
-                  '${requirement.description}${requirement.mandatory ? ' (obligatorio)' : ''}',
+                  '${requirement.description}${requirement.mandatory ? ' (obligatorio)' : ''}\n${requirement.rule.label}${requirement.expected == null ? '' : ': ${requirement.expected}'}',
                 ),
             ],
           ),
@@ -345,16 +462,25 @@ class _CampaignDetailState extends State<CampaignDetail>
               secondary: true,
             ),
           if (!widget.brand) ...[
-            if (item.availableAt(DateTime.now()))
+            if (item.availableAt(widget.now()))
               ActionButton(
-                'Preparar postulación',
+                'Preparar o consultar mi postulación',
                 () => openPage(
                   context,
                   ProposalForm(widget.model, campaign: item),
                 ),
               )
-            else
-              const Notice('Esta campaña no recibe postulaciones.'),
+            else ...[
+              const Notice('Esta campaña no recibe postulaciones nuevas.'),
+              ActionButton(
+                'Consultar mi postulación',
+                () => openPage(
+                  context,
+                  ProposalForm(widget.model, campaign: item),
+                ),
+                secondary: true,
+              ),
+            ],
             ActionButton(
               'Mis postulaciones',
               () => openPage(context, ProposalList(widget.model)),

@@ -12,6 +12,7 @@ class CampaignDraft {
     this.startedAt,
     this.serverVersion,
     this.pendingMetadata = false,
+    this.editor,
   });
   final CampaignBasics basics;
   final CampaignConditions? conditions;
@@ -19,6 +20,7 @@ class CampaignDraft {
   final DateTime? startedAt;
   final int? serverVersion;
   final bool pendingMetadata;
+  final Map<String, dynamic>? editor;
 }
 
 abstract interface class DraftStore {
@@ -77,6 +79,7 @@ class PrepareCampaign {
         CampaignDraft(
           draft.basics,
           conditions: conditions,
+          editor: draft.editor,
           creationKey: key,
           startedAt: started,
         ),
@@ -86,7 +89,13 @@ class PrepareCampaign {
         created = await repository.create(draft.basics, key);
       } on Failure catch (error) {
         if ([400, 403, 404, 422].contains(error.status)) {
-          await store.save(CampaignDraft(draft.basics, conditions: conditions));
+          await store.save(
+            CampaignDraft(
+              draft.basics,
+              conditions: conditions,
+              editor: draft.editor,
+            ),
+          );
         }
         rethrow;
       }
@@ -98,6 +107,7 @@ class PrepareCampaign {
       CampaignDraft(
         draft.basics,
         conditions: conditions,
+        editor: draft.editor,
         id: id,
         serverVersion: version,
         pendingMetadata: draft.pendingMetadata,
@@ -137,6 +147,7 @@ class PrepareCampaign {
         CampaignDraft(
           draft.basics,
           conditions: conditions,
+          editor: draft.editor,
           id: id,
           serverVersion: version,
           pendingMetadata: true,
@@ -150,6 +161,7 @@ class PrepareCampaign {
       CampaignDraft(
         draft.basics,
         conditions: conditions,
+        editor: draft.editor,
         id: id,
         serverVersion: version,
       ),
@@ -174,6 +186,7 @@ class PrepareCampaign {
       CampaignDraft(
         draft.basics,
         conditions: conditions,
+        editor: draft.editor,
         id: id,
         serverVersion: current.version,
       ),

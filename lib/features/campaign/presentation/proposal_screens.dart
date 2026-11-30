@@ -1,9 +1,9 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:uuid/uuid.dart';
 
-import '../../../core/domain/failure.dart';
+import '../application/application_workspace.dart';
+
 import '../../../core/presentation/ui.dart';
-import '../application/campaign_workflows.dart';
+import '../../../core/domain/failure.dart';
 import '../domain/campaign.dart';
 import 'campaign_screens.dart';
 import 'campaign_view_model.dart';
@@ -76,13 +76,16 @@ class ProposalDetail extends StatefulWidget {
 
 class _ProposalDetailState extends State<ProposalDetail>
     with FormStateActions<ProposalDetail> {
-  late Future<Proposal> details = widget.model.applications.application(
-    widget.id,
-  );
+  late Future<Proposal> details = load();
+  Future<Proposal> load() async {
+    final remote = await widget.model.applications.application(widget.id);
+    final editor = widget.model.proposal(remote.campaignId);
+    editor.bind(remote);
+    await editor.verify();
+    return editor.latest ?? editor.base ?? remote;
+  }
 
-  void reload() => setState(
-    () => details = widget.model.applications.application(widget.id),
-  );
+  void reload() => setState(() => details = load());
 
   Future<void> cancel(Proposal proposal) async {
     final ok = await showDialog<bool>(
@@ -103,9 +106,10 @@ class _ProposalDetailState extends State<ProposalDetail>
     );
     if (ok != true || !mounted) return;
     await run(() async {
-      await widget.model.refreshActivity(
-        () => widget.model.manage.cancel(proposal),
-      );
+      await widget.model.refreshActivity(() async {
+        final editor = widget.model.proposal(proposal.campaignId);
+        await editor.cancel(proposal);
+      });
       if (mounted) reload();
     });
   }
@@ -132,6 +136,10 @@ class _ProposalDetailState extends State<ProposalDetail>
               Text('${proposal.confirmed.length} requisitos confirmados'),
             ],
           ),
+          if (widget.model.proposal(proposal.campaignId).pending != null)
+            const Notice(
+              'Hay una operación sin confirmar. Abre el editor para verificar o reintentar.',
+            ),
           if (proposal.editable) ...[
             ActionButton(
               'Editar mensaje',
@@ -153,6 +161,15 @@ class _ProposalDetailState extends State<ProposalDetail>
               secondary: true,
             ),
           ],
+          if (proposal.status == ApplicationStatus.selected &&
+              widget.model.proposeAgreement != null)
+            ActionButton(
+              'Proponer o consultar acuerdo',
+              busy
+                  ? null
+                  : () =>
+                        run(() => widget.model.proposeAgreement!(proposal.id)),
+            ),
           ActionButton(
             'Ver campaña',
             () => openPage(
@@ -185,16 +202,90 @@ class ProposalForm extends StatefulWidget {
 
 class _ProposalFormState extends State<ProposalForm>
     with FormStateActions<ProposalForm> {
-  late final intent = widget.campaign == null
-      ? ProposalIntent()
-      : widget.model.proposals.putIfAbsent(
-          widget.campaign!.id,
-          ProposalIntent.new,
-        );
-  late final message = TextEditingController(
-    text: widget.proposal?.message ?? intent.message,
+  late final ApplicationWorkspace editor = widget.model.proposal(
+    widget.campaign?.id ?? widget.proposal!.campaignId,
   );
-  late Proposal? proposal = widget.proposal;
+  late final message = TextEditingController();
+  bool loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.proposal != null) editor.bind(widget.proposal!);
+    message.text = editor.message;
+    message.addListener(() {
+      if (!editor.locked) editor.message = message.text;
+    });
+    load();
+  }
+
+  Future<void> load() => run(() async {
+    await editor.load();
+    if (!mounted) return;
+    setState(() {
+      loading = false;
+      message.text = editor.message;
+    });
+  });
+
+  Future<void> verify() => run(() async {
+    await editor.load();
+    if (mounted) {
+      setState(() {
+        loading = false;
+        message.text = editor.message;
+      });
+    }
+  });
+
+  Future<void> submit() => run(() async {
+    await widget.model.refreshActivity(() async {
+      await editor.save();
+    });
+    if (mounted &&
+        editor.base != null &&
+        editor.pending == null &&
+        editor.latest == null) {
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) => ProposalDetail(widget.model, editor.base!.id),
+        ),
+      );
+    }
+  });
+
+  Future<void> resolve(bool keep) async {
+    final selected = editor.latest;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          keep ? '¿Conservar tu mensaje local?' : '¿Usar el mensaje guardado?',
+        ),
+        content: Text(
+          keep
+              ? 'Se conservará tu texto usando la versión consultada. Revísalo y pulsa Guardar; no se enviará automáticamente.'
+              : 'El mensaje local será reemplazado por el del servidor.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Volver'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Confirmar'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || ok != true || editor.latest != selected) return;
+    setState(() {
+      editor.resolve(keepLocal: keep);
+      message.text = editor.message;
+      error = null;
+    });
+  }
 
   @override
   void dispose() {
@@ -202,129 +293,110 @@ class _ProposalFormState extends State<ProposalForm>
     super.dispose();
   }
 
-  Future<void> submit() => run(() async {
-    final text = ManageApplications.validateMessage(message.text);
-    final current = proposal;
-    if (current != null) {
-      await widget.model.refreshActivity(
-        () => widget.model.manage.update(current, text),
-      );
-      if (mounted) Navigator.pop(context);
-      return;
-    }
-    final campaign = widget.campaign!;
-    intent.message = text;
-    intent.key ??= const Uuid().v4();
-    late Proposal sent;
-    try {
-      await widget.model.refreshActivity(() async {
-        sent = await widget.model.manage.submit(
-          campaign.id,
-          text,
-          intent.confirmed,
-          intent.key!,
-        );
-      });
-    } on Failure catch (failure) {
-      if ([400, 403, 404, 422].contains(failure.status)) {
-        if (mounted) setState(() => intent.key = null);
-      }
-      rethrow;
-    }
-    widget.model.proposals.remove(campaign.id);
-    if (mounted) {
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute<void>(
-          builder: (_) => ProposalDetail(widget.model, sent.id),
-        ),
-      );
-    }
-  });
-
-  Future<void> verify() => run(() async {
-    if (proposal != null) {
-      final latest = await widget.model.applications.application(proposal!.id);
-      if (mounted) {
-        setState(() {
-          proposal = latest;
-          message.text = latest.message;
-        });
-        notify(context, 'Se cargó la versión actual.');
-      }
-      return;
-    }
-    final id = widget.campaign!.id;
-    for (var index = 0; ; index++) {
-      final page = await widget.model.applications.applications(index);
-      for (final item in page.items) {
-        if (item.campaignId == id &&
-            item.status != ApplicationStatus.cancelled) {
-          widget.model.proposals.remove(id);
-          if (mounted) {
-            Navigator.of(context).pushReplacement(
-              MaterialPageRoute<void>(
-                builder: (_) => ProposalDetail(widget.model, item.id),
-              ),
-            );
-          }
-          return;
-        }
-      }
-      if (!page.hasNext || !mounted) break;
-    }
-    if (mounted) {
-      notify(
-        context,
-        'Todavía no hay una postulación activa para esta campaña.',
-      );
-    }
-  });
-
   @override
   Widget build(BuildContext context) {
-    final locked = intent.key != null;
+    final locked = loading || busy || editor.locked;
+    final proposal = editor.base;
     return Screen(
-      proposal == null ? 'Preparar postulación' : 'Editar mensaje',
-      subtitle: widget.campaign?.basics.title ?? proposal?.title,
+      proposal == null ? 'Preparar postulación' : 'Mi propuesta',
+      subtitle: editor.campaign?.basics.title ?? widget.proposal?.title,
       children: [
         ...feedback,
         Entry(
           'Mensaje para la empresa',
           message,
           lines: 5,
-          enabled: !busy && !locked && (proposal?.editable ?? true),
+          enabled: !locked && (proposal?.editable ?? true),
         ),
-        for (final requirement
-            in widget.campaign?.requirements ?? const <Requirement>[])
-          if (requirement.rule == RequirementRule.manualConfirmation &&
-              requirement.id != null)
-            CheckboxListTile(
-              title: Text(requirement.description),
-              subtitle: Text(
-                requirement.mandatory ? 'Obligatorio' : 'Opcional',
+        if (proposal == null)
+          for (final requirement
+              in editor.campaign?.requirements ?? const <Requirement>[])
+            if (requirement.rule == RequirementRule.manualConfirmation &&
+                requirement.id != null)
+              CheckboxListTile(
+                title: Text(requirement.description),
+                subtitle: Text(
+                  requirement.mandatory ? 'Obligatorio' : 'Opcional',
+                ),
+                value: editor.confirmed.contains(requirement.id),
+                onChanged: locked
+                    ? null
+                    : (value) => setState(() {
+                        if (value == true) {
+                          editor.confirmed.add(requirement.id!);
+                        } else {
+                          editor.confirmed.remove(requirement.id);
+                        }
+                      }),
+              )
+            else
+              ListTile(
+                title: Text(requirement.description),
+                subtitle: Text(
+                  'Verificado con tu perfil: ${requirement.expected ?? ""}',
+                ),
               ),
-              value: intent.confirmed.contains(requirement.id),
-              onChanged: busy || locked
-                  ? null
-                  : (value) => setState(() {
-                      if (value == true) {
-                        intent.confirmed.add(requirement.id!);
-                      } else {
-                        intent.confirmed.remove(requirement.id);
-                      }
-                    }),
-            )
-          else
-            ListTile(
-              title: Text(requirement.description),
-              subtitle: const Text('Validado por el servidor'),
-            ),
-        if (locked)
-          const Notice('Verifica el estado o reintenta el mismo envío.'),
-        ActionButton(
-          proposal == null ? 'Enviar postulación' : 'Guardar mensaje',
-          busy || !(proposal?.editable ?? true) ? null : submit,
-        ),
+        if (proposal != null)
+          Panel(
+            'Postulación registrada',
+            children: [
+              Text(proposal.statusLabel),
+              Text(proposal.message),
+              Text('Versión ${proposal.version}'),
+              if (!proposal.editable)
+                const Notice(
+                  'Esta postulación no admite edición ni un nuevo envío.',
+                ),
+            ],
+          ),
+        if (editor.latest case final latest?)
+          Panel(
+            'La versión del servidor cambió',
+            children: [
+              Text(latest.statusLabel),
+              Text(latest.message),
+              Text('Versión ${latest.version}'),
+              ActionButton(
+                'Usar versión guardada',
+                busy ? null : () => resolve(false),
+                secondary: true,
+              ),
+              if (latest.editable)
+                ActionButton(
+                  'Conservar mi mensaje',
+                  busy ? null : () => resolve(true),
+                  secondary: true,
+                ),
+            ],
+          ),
+        if (editor.pending != null)
+          const Notice(
+            'Operación sin confirmar. Verifica o reintenta la misma operación; el texto permanece protegido.',
+          ),
+        if (editor.pending?.action == ProposalWrite.cancel)
+          ActionButton(
+            'Reintentar cancelación',
+            busy
+                ? null
+                : () => run(() async {
+                    await editor.cancel(editor.base!);
+                    if (mounted) setState(() => message.text = editor.message);
+                  }),
+          )
+        else
+          ActionButton(
+            editor.pending != null
+                ? 'Reintentar la misma operación'
+                : proposal == null
+                ? 'Enviar postulación'
+                : 'Guardar mensaje',
+            loading ||
+                    busy ||
+                    editor.latest != null ||
+                    !(proposal?.editable ?? true)
+                ? null
+                : submit,
+          ),
         ActionButton('Verificar estado', busy ? null : verify, secondary: true),
       ],
     );

@@ -286,3 +286,12 @@ abstract interface class ApplicationRepository {
   Future<Proposal> update(String id, String message, int version);
   Future<Proposal> cancel(String id, int version);
 }
+
+extension RequirementRuleLabel on RequirementRule {
+  String get label => switch (this) {
+    RequirementRule.manualConfirmation => 'Confirmación manual',
+    RequirementRule.nicheEquals => 'Nicho del creador',
+    RequirementRule.locationEquals => 'Ubicación del creador',
+    RequirementRule.authorizedPlatform => 'Red social autorizada',
+  };
+}

@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../../core/domain/failure.dart';
 import '../application/campaign_workflows.dart';
+import '../application/application_workspace.dart';
 import '../domain/campaign.dart';
 
 class CampaignViewModel extends ChangeNotifier {
@@ -25,7 +26,17 @@ class CampaignViewModel extends ChangeNotifier {
   Future<void> Function(String application)? proposeAgreement;
 
   bool _disposed = false;
-  final proposals = <String, ProposalIntent>{};
+  final proposals = <String, ApplicationWorkspace>{};
+  bool get active => !_disposed;
+  ApplicationWorkspace proposal(String campaignId) => proposals.putIfAbsent(
+    campaignId,
+    () => ApplicationWorkspace(
+      campaignId,
+      campaigns,
+      applications,
+      const Uuid().v4,
+    ),
+  );
 
   Future<PagedResult<Campaign>> list(
     bool brand,
@@ -51,10 +62,4 @@ class CampaignViewModel extends ChangeNotifier {
     _disposed = true;
     super.dispose();
   }
-}
-
-class ProposalIntent {
-  String message = '';
-  Set<String> confirmed = {};
-  String? key;
 }
