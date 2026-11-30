@@ -54,17 +54,18 @@ class ConnectedWorkspace {
       session.account.isBrand,
       assets: assets,
     ),
-    compensation: (id) =>
-        CompensationScreen(billing, id, session.account.isBrand),
+    compensation: (id) => CompensationScreen(
+      dependencies.billingCommands(session),
+      id,
+      session.account.isBrand,
+    ),
   );
 
   BillingWorkspace billingScreen({
     String? authorization,
     String? subscription,
   }) => BillingWorkspace(
-    billing,
-    dependencies.storage,
-    session.account.id,
+    dependencies.billingCommands(session),
     session.account.isBrand,
     authorizationId: authorization,
     subscriptionId: subscription,

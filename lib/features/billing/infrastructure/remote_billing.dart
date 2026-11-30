@@ -35,6 +35,11 @@ class RemoteBilling implements SandboxBillingRepository {
     paypalApproval(row['approvalUrl'] as String?),
     DateTime.parse(row['expiresAt'] as String),
     row['errorCode'] as String?,
+    purpose: row['purpose'] as String?,
+    methodId: row['methodId'] as String?,
+    version: row['version'] as int? ?? 0,
+    provider: row['provider'] as String? ?? 'PAYPAL',
+    environment: row['environment'] as String? ?? 'SANDBOX',
   );
   Subscription _subscription(Json row) => Subscription(
     row['subscriptionId'] as String?,
@@ -46,6 +51,17 @@ class RemoteBilling implements SandboxBillingRepository {
     paypalApproval(row['approvalUrl'] as String?),
     DateTime.tryParse(row['paidThrough'] as String? ?? ''),
     row['errorCode'] as String?,
+    planId: row['planId'] as String?,
+    amount: row['amount']?.toString(),
+    currency: row['currency'] as String?,
+    providerStatus: row['providerStatus'] as String?,
+    methodId: row['methodId'] as String?,
+    consentExpiresAt: DateTime.tryParse(
+      row['consentExpiresAt'] as String? ?? '',
+    ),
+    lastCheckedAt: DateTime.tryParse(row['lastCheckedAt'] as String? ?? ''),
+    provider: row['provider'] as String? ?? 'PAYPAL',
+    environment: row['environment'] as String? ?? 'SANDBOX',
   );
   BillingCompensation _compensation(Json row) => BillingCompensation(
     row['compensationId'] as String,
@@ -62,7 +78,16 @@ class RemoteBilling implements SandboxBillingRepository {
     row['payoutStatus'] as String?,
     (row['availableActions'] as List).cast<String>(),
     paypalApproval(row['approvalUrl'] as String?),
-    row['unavailableReason'] as String? ?? row['errorCode'] as String?,
+    row['unavailableReason'] as String?,
+    agreementId: row['agreementId'] as String?,
+    type: row['type'] as String?,
+    fundedAt: DateTime.tryParse(row['fundedAt'] as String? ?? ''),
+    paidAt: DateTime.tryParse(row['paidAt'] as String? ?? ''),
+    error: row['errorCode'] as String?,
+    eligible: row['eligible'] == true,
+    openIncidentCount: row['openIncidentCount'] as int? ?? 0,
+    provider: row['provider'] as String? ?? 'PAYPAL',
+    environment: row['environment'] as String? ?? 'SANDBOX',
   );
   @override
   Future<PagedResult<BillingMethod>> methods(int page) => _page(
@@ -74,6 +99,9 @@ class RemoteBilling implements SandboxBillingRepository {
       row['purpose'] as String,
       row['status'] as String,
       row['version'] as int,
+      linkedAt: DateTime.tryParse(row['linkedAt'] as String? ?? ''),
+      provider: row['provider'] as String? ?? 'PAYPAL',
+      environment: row['environment'] as String? ?? 'SANDBOX',
     ),
   );
   @override
@@ -108,6 +136,10 @@ class RemoteBilling implements SandboxBillingRepository {
               row['currency'] as String,
               (row['benefits'] as List).cast<String>(),
               row['available'] == true,
+              code: row['code'] as String?,
+              interval: row['interval'] as String? ?? 'MONTH',
+              demonstration: row['demonstration'] == true,
+              error: row['errorCode'] as String?,
             ),
           )
           .toList();
@@ -151,26 +183,28 @@ class RemoteBilling implements SandboxBillingRepository {
       _compensation(await _get('collaborations/$collaboration/compensation'));
   @override
   Future<BillingCompensation> beginPayment(
-    BillingCompensation compensation,
+    String collaboration,
+    int version,
     String? method,
     String requestId,
   ) async => _compensation(
-    await _post('collaborations/${compensation.collaboration}/payment', {
+    await _post('collaborations/$collaboration/payment', {
       'requestId': requestId,
       'methodId': method,
-      'expectedVersion': compensation.version,
+      'expectedVersion': version,
       'client': 'ANDROID',
     }),
   );
   @override
   Future<BillingCompensation> confirmPayment(
-    BillingCompensation compensation,
+    String collaboration,
+    int version,
     String requestId,
   ) async => _compensation(
-    await _post(
-      'collaborations/${compensation.collaboration}/payment/confirmation',
-      {'requestId': requestId, 'expectedVersion': compensation.version},
-    ),
+    await _post('collaborations/$collaboration/payment/confirmation', {
+      'requestId': requestId,
+      'expectedVersion': version,
+    }),
   );
   @override
   Future<BillingCompensation> refreshPayment(String collaboration) async =>
@@ -187,6 +221,9 @@ class RemoteBilling implements SandboxBillingRepository {
     (row) => CompensationAudit(
       row['type'] as String,
       DateTime.parse(row['time'] as String),
+      id: row['id'] as String?,
+      operationId: row['operationId'] as String?,
+      actor: row['actor'] as String?,
     ),
   );
 }

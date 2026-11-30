@@ -53,6 +53,7 @@ class _CollabProState extends State<CollabPro> with WidgetsBindingObserver {
   Uri? _deferredSocial;
   Uri? _deferredReset;
   Uri? _deferredBilling;
+  bool _handlingBillingReturn = false;
 
   @override
   void initState() {
@@ -122,24 +123,7 @@ class _CollabProState extends State<CollabPro> with WidgetsBindingObserver {
         _deferredBilling = link;
         return;
       }
-      final connected = ConnectedWorkspace(widget.dependencies, _active!);
-      openPage(
-        navigator.currentState!.context,
-        returned.host == 'compensation-return'
-            ? CompensationScreen(
-                connected.billing,
-                returned.id,
-                _active!.account.isBrand,
-              )
-            : connected.billingScreen(
-                authorization: returned.host == 'billing-return'
-                    ? returned.id
-                    : null,
-                subscription: returned.host == 'subscription-return'
-                    ? returned.id
-                    : null,
-              ),
-      );
+      handleBillingReturn(returned);
       return;
     }
     if (link.host == 'password-reset' && link.scheme == 'collabpro') {
@@ -189,6 +173,46 @@ class _CollabProState extends State<CollabPro> with WidgetsBindingObserver {
         if (nav.mounted) notify(nav.context, errorText(error));
       }),
     );
+  }
+
+  Future<void> handleBillingReturn(PayPalReturn returned) async {
+    if (_handlingBillingReturn) return;
+    final owner = _active;
+    if (owner == null) return;
+    _handlingBillingReturn = true;
+    final generation = widget.dependencies.session.generation;
+    try {
+      final commands = widget.dependencies.billingCommands(owner);
+      final result = await commands.checkBrowserReturn(returned);
+      if (result == null ||
+          !mounted ||
+          widget.dependencies.session.generation != generation ||
+          navigator.currentState == null) {
+        return;
+      }
+      final connected = ConnectedWorkspace(widget.dependencies, owner);
+      openPage(
+        navigator.currentState!.context,
+        returned.host == 'compensation-return'
+            ? CompensationScreen(commands, returned.id, owner.account.isBrand)
+            : connected.billingScreen(
+                authorization: returned.host == 'billing-return'
+                    ? returned.id
+                    : null,
+                subscription: returned.host == 'subscription-return'
+                    ? returned.id
+                    : null,
+              ),
+      );
+    } on Object catch (error) {
+      if (mounted &&
+          widget.dependencies.session.generation == generation &&
+          navigator.currentContext != null) {
+        notify(navigator.currentContext!, errorText(error));
+      }
+    } finally {
+      _handlingBillingReturn = false;
+    }
   }
 
   @override

@@ -1,34 +1,178 @@
-import 'dart:convert';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:uuid/uuid.dart';
 
-import '../../../core/application/private_store.dart';
 import '../../../core/domain/failure.dart';
 import '../../../core/presentation/ui.dart';
 import '../../../core/presentation/workspace_ui.dart';
+import '../application/billing_commands.dart';
+import '../application/paypal_links.dart';
 import '../domain/sandbox_billing.dart';
 
 Future<void> openPayPal(Uri url) async {
+  paypalApproval(url.toString());
   if (!await launchUrl(url, mode: LaunchMode.externalApplication)) {
     throw const Failure('No se pudo abrir PayPal.');
   }
 }
 
+Future<bool> confirmFinancial(
+  BuildContext context,
+  String title,
+  String detail,
+) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: Text(detail),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Volver'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Confirmar'),
+          ),
+        ],
+      ),
+    ) ??
+    false;
+
+Future<void> confirmThen(
+  BuildContext context,
+  String title,
+  String detail,
+  Future<void> Function() action,
+) async {
+  if (!await confirmFinancial(context, title, detail) || !context.mounted) {
+    return;
+  }
+  await action();
+}
+
+List<Widget> subscriptionFacts(Subscription value) => [
+  Text(statusLabel(value.status)),
+  if (value.planName != null) Text(value.planName!),
+  if (value.amount != null) Text('${value.currency ?? ''} ${value.amount}'),
+  Text('${value.provider} · ${value.environment}'),
+  if (value.status != 'NONE')
+    Text(value.benefitsActive ? 'Beneficios activos' : 'Beneficios pendientes'),
+  if (value.benefitsActive) ...value.benefits.map(Text.new),
+  if (value.paidThrough != null)
+    Text('Pagada hasta ${displayDate(value.paidThrough)}'),
+  if (value.consentExpiresAt != null)
+    Text('Vence la aprobación ${displayDate(value.consentExpiresAt)}'),
+  if (value.lastCheckedAt != null)
+    Text('Última consulta ${displayDate(value.lastCheckedAt)}'),
+  if (value.providerStatus != null)
+    Text('Proveedor · ${statusLabel(value.providerStatus!)}'),
+  if (value.error != null) Text(statusLabel(value.error!)),
+];
+
+class PendingBillingPanel extends StatefulWidget {
+  const PendingBillingPanel(
+    this.commands,
+    this.reload, {
+    super.key,
+    this.collaboration,
+  });
+  final BillingCommands commands;
+  final VoidCallback reload;
+  final String? collaboration;
+  @override
+  State<PendingBillingPanel> createState() => _PendingBillingPanelState();
+}
+
+class _PendingBillingPanelState extends State<PendingBillingPanel>
+    with FormStateActions<PendingBillingPanel> {
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.commands,
+    builder: (context, _) {
+      final command = widget.commands.pending;
+      if (command == null) return const SizedBox.shrink();
+      final blocked = busy || widget.commands.busy;
+      return Panel(
+        'Operación sin confirmar',
+        children: [
+          Text(switch (command.action) {
+            BillingAction.link => 'Vinculación de PayPal',
+            BillingAction.subscribe => 'Inicio de suscripción',
+            BillingAction.fund => 'Inicio de pago',
+            BillingAction.confirm => 'Confirmación de ingreso',
+          }),
+          const Notice(
+            'Recupera el intento original antes de iniciar otra operación financiera.',
+          ),
+          ...feedback,
+          ActionButton(
+            'Recuperar operación original',
+            blocked
+                ? null
+                : () => run(() async {
+                    try {
+                      await widget.commands.retry();
+                    } finally {
+                      if (mounted) widget.reload();
+                    }
+                  }),
+          ),
+          ActionButton(
+            'Consultar estado sin repetir el envío',
+            blocked
+                ? null
+                : () => run(() async {
+                    await widget.commands.consultPending();
+                    if (mounted) widget.reload();
+                  }),
+            secondary: true,
+          ),
+          if ([
+                BillingAction.fund,
+                BillingAction.confirm,
+              ].contains(command.action) &&
+              command.target != widget.collaboration)
+            ActionButton(
+              'Ver compensación pendiente',
+              () => openPage(
+                context,
+                CompensationScreen(
+                  widget.commands,
+                  command.target,
+                  widget.commands.brand,
+                ),
+              ),
+              secondary: true,
+            ),
+          if ([
+                BillingAction.link,
+                BillingAction.subscribe,
+              ].contains(command.action) &&
+              widget.collaboration != null)
+            ActionButton(
+              'Ir a pagos y suscripción',
+              () => openPage(
+                context,
+                BillingWorkspace(widget.commands, widget.commands.brand),
+              ),
+              secondary: true,
+            ),
+        ],
+      );
+    },
+  );
+}
+
 class BillingWorkspace extends StatefulWidget {
   const BillingWorkspace(
-    this.repository,
-    this.store,
-    this.owner,
+    this.commands,
     this.brand, {
     super.key,
     this.authorizationId,
     this.subscriptionId,
   });
-  final SandboxBillingRepository repository;
-  final PrivateStore store;
-  final String owner;
+  final BillingCommands commands;
   final bool brand;
   final String? authorizationId, subscriptionId;
   @override
@@ -37,210 +181,253 @@ class BillingWorkspace extends StatefulWidget {
 
 class _BillingWorkspaceState extends State<BillingWorkspace>
     with FormStateActions<BillingWorkspace>, WidgetsBindingObserver {
-  late Future<PagedResult<BillingMethod>> methods = widget.repository.methods(
-    0,
-  );
+  SandboxBillingRepository get repository => widget.commands.repository;
+  int methodPage = 0;
+  String? selectedMethod;
+  Future<PagedResult<BillingMethod>>? methods;
+  Future<List<BillingMethod>>? usable;
+  Future<BillingAuthorization?>? authorization;
   Future<Subscription>? subscription;
   Future<List<SubscriptionPlan>>? plans;
-  BillingAuthorization? authorization;
-  String? methodId;
-  bool pendingLoaded = false;
-  String get pendingKey => 'collabpro.billing.${widget.owner}';
+  bool get enabled =>
+      !busy &&
+      widget.commands.loaded &&
+      !widget.commands.busy &&
+      widget.commands.pending == null;
   @override
   void initState() {
     super.initState();
+    widget.commands.addListener(changed);
     WidgetsBinding.instance.addObserver(this);
-    reloadData();
-    restorePending();
+    Future.microtask(() {
+      if (mounted) initialize();
+    });
+  }
+
+  void changed() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    widget.commands.removeListener(changed);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
+  Future<void> initialize() => run(() async {
+    await widget.commands.restore();
+    if (mounted) reload();
+  });
+  void reload() {
+    setState(() {
+      methods = repository.methods(methodPage);
+      final id = widget.commands.authorizationId ?? widget.authorizationId;
+      authorization = id == null
+          ? Future.value(null)
+          : repository.authorization(id);
+      if (widget.brand) {
+        usable = null;
+        subscription = repository.currentSubscription();
+        plans = null;
+      }
+    });
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && !busy) run(check);
-  }
-
-  void reloadData() {
-    methods = widget.repository.methods(0);
-    if (widget.brand) {
-      subscription = widget.subscriptionId == null
-          ? widget.repository.currentSubscription()
-          : widget.repository.subscription(widget.subscriptionId!);
-      plans = widget.repository.plans();
+    if (state == AppLifecycleState.resumed &&
+        !busy &&
+        ModalRoute.of(context)?.isCurrent == true) {
+      run(() async {
+        await widget.commands.checkBrowserReturn();
+        if (mounted) reload();
+      });
     }
   }
 
-  void reload() => setState(reloadData);
-  Future<void> restorePending() => run(() async {
-    final saved = await widget.store.read(pendingKey);
-    final id =
-        widget.authorizationId ??
-        (saved == null
-            ? null
-            : (jsonDecode(saved) as Map)['authorizationId'] as String?);
-    if (id != null) {
-      final value = await widget.repository.authorization(id);
-      if (mounted) setState(() => authorization = value);
-    }
-    if (mounted) setState(() => pendingLoaded = true);
-  });
-  Future<void> check() async {
-    if (authorization != null) {
-      final value = await widget.repository.authorization(authorization!.id);
-      if (mounted) setState(() => authorization = value);
-    }
-    if (mounted) reload();
-  }
-
-  Future<void> beginLink() => run(() async {
-    final saved = await widget.store.read(pendingKey);
-    final previous = saved == null ? null : jsonDecode(saved) as Map;
-    final request = previous?['requestId'] as String? ?? const Uuid().v4();
-    await widget.store.write(pendingKey, jsonEncode({'requestId': request}));
-    final value = await widget.repository.beginLink(request);
-    await widget.store.write(
-      pendingKey,
-      jsonEncode({'requestId': request, 'authorizationId': value.id}),
-    );
-    if (mounted) setState(() => authorization = value);
-    if (value.url != null) await openPayPal(value.url!);
-  });
+  Future<void> start(
+    String label,
+    String detail,
+    PendingBillingCommand command,
+  ) => confirmThen(
+    context,
+    label,
+    detail,
+    () => run(() async {
+      try {
+        await widget.commands.start(command);
+      } finally {
+        if (mounted) reload();
+      }
+    }),
+  );
+  Future<void> approve(String host, String id, Uri url) => run(
+    () => widget.commands.openBrowser(PayPalReturn(host, id), url, openPayPal),
+  );
   @override
   Widget build(BuildContext context) => Screen(
     widget.brand ? 'Pagos y suscripción' : 'Cuenta receptora',
     children: [
       ...feedback,
       const Notice('PayPal Sandbox · Usa una cuenta de prueba del proveedor.'),
-      AsyncContent(
-        methods,
-        (page) => [
-          for (final method in page.items)
-            Panel(
-              method.label,
+      PendingBillingPanel(widget.commands, reload),
+      if (!widget.commands.loaded)
+        ActionButton('Reintentar carga de pagos', busy ? null : initialize),
+      if (methods != null)
+        AsyncContent(
+          methods!,
+          (page) => [
+            for (final method in page.items)
+              Panel(
+                method.label,
+                children: [
+                  Text(statusLabel(method.purpose)),
+                  Text(statusLabel(method.status)),
+                  Text('${method.provider} · ${method.environment}'),
+                  if (method.linkedAt != null)
+                    Text('Vinculada ${displayDate(method.linkedAt)}'),
+                  if (method.status == 'ACTIVE' &&
+                      method.purpose == (widget.brand ? 'PAYMENT' : 'PAYOUT'))
+                    ActionButton(
+                      'Validar medio',
+                      enabled
+                          ? () => run(() async {
+                              await repository.validateMethod(method.id);
+                              if (context.mounted) {
+                                notify(context, 'Medio validado.');
+                              }
+                            })
+                          : null,
+                      secondary: true,
+                    ),
+                ],
+              ),
+            if (page.items.isEmpty)
+              const Notice('No hay medios en esta página.'),
+            Text('Página ${page.index + 1} · ${page.total} registros'),
+            Wrap(
+              spacing: 8,
               children: [
-                Text(statusLabel(method.purpose)),
-                Text(statusLabel(method.status)),
-                if (widget.brand && method.status == 'ACTIVE')
-                  ActionButton(
-                    methodId == method.id
-                        ? 'Medio seleccionado'
-                        : 'Usar para pagos',
-                    busy ? null : () => setState(() => methodId = method.id),
-                    secondary: methodId != method.id,
-                  ),
-                ActionButton(
-                  'Validar medio',
-                  busy
+                OutlinedButton(
+                  onPressed: busy || methodPage == 0
                       ? null
-                      : () => run(() async {
-                          await widget.repository.validateMethod(method.id);
-                          if (context.mounted) {
-                            notify(context, 'Medio validado.');
-                          }
-                        }),
-                  secondary: true,
+                      : () {
+                          methodPage--;
+                          reload();
+                        },
+                  child: const Text('Medios anteriores'),
+                ),
+                OutlinedButton(
+                  onPressed: busy || !page.hasNext
+                      ? null
+                      : () {
+                          methodPage++;
+                          reload();
+                        },
+                  child: const Text('Más medios'),
                 ),
               ],
             ),
-          if (page.items.isEmpty)
-            const Notice('Todavía no tienes un medio vinculado.'),
-        ],
-        retry: reload,
-      ),
-      if (authorization case final pending?)
-        Panel(
-          'Autorización',
-          children: [
-            Text(statusLabel(pending.status)),
-            Text('Vence ${displayDate(pending.expiresAt)}'),
-            if (pending.error != null) Text(statusLabel(pending.error!)),
-            if (pending.url != null && !pending.terminal)
+          ],
+          retry: reload,
+        ),
+      if (authorization != null)
+        AsyncContent(
+          authorization!,
+          (record) => [
+            if (record != null)
+              Panel(
+                'Autorización',
+                children: [
+                  Text(statusLabel(record.status)),
+                  Text('${record.provider} · ${record.environment}'),
+                  if (record.purpose != null)
+                    Text(statusLabel(record.purpose!)),
+                  Text('Vence ${displayDate(record.expiresAt)}'),
+                  if (record.error != null) Text(statusLabel(record.error!)),
+                  if (record.status == 'PENDING_APPROVAL' &&
+                      record.expiresAt.isAfter(DateTime.now()) &&
+                      record.url != null)
+                    ActionButton(
+                      'Continuar en PayPal',
+                      enabled
+                          ? () => approve(
+                              'billing-return',
+                              record.id,
+                              record.url!,
+                            )
+                          : null,
+                    ),
+                  if (!record.terminal)
+                    ActionButton(
+                      'Cancelar autorización',
+                      enabled
+                          ? () => confirmThen(
+                              context,
+                              'Cancelar autorización',
+                              'Se cancelará este intento de vinculación.',
+                              () => run(() async {
+                                await repository.cancelLink(record.id);
+                                if (mounted) reload();
+                              }),
+                            )
+                          : null,
+                      secondary: true,
+                    ),
+                ],
+              ),
+            if (record == null || record.terminal)
               ActionButton(
-                'Continuar en PayPal',
-                busy ? null : () => run(() => openPayPal(pending.url!)),
+                record == null ? 'Vincular PayPal' : 'Nueva vinculación',
+                enabled
+                    ? () => start(
+                        'Vincular PayPal',
+                        'Se preparará la vinculación con tu cuenta de PayPal Sandbox.',
+                        PendingBillingCommand(
+                          BillingAction.link,
+                          widget.commands.owner,
+                        ),
+                      )
+                    : null,
               ),
             ActionButton(
               'Consultar autorización',
-              busy ? null : () => run(check),
+              busy ? null : reload,
               secondary: true,
             ),
-            if (!pending.terminal)
-              ActionButton(
-                'Cancelar autorización',
-                busy
-                    ? null
-                    : () => run(() async {
-                        final value = await widget.repository.cancelLink(
-                          pending.id,
-                        );
-                        if (mounted) setState(() => authorization = value);
-                      }),
-                secondary: true,
-              ),
-            if (pending.terminal)
-              ActionButton(
-                'Nueva vinculación',
-                busy
-                    ? null
-                    : () => run(() async {
-                        await widget.store.delete(pendingKey);
-                        if (mounted) setState(() => authorization = null);
-                      }),
-                secondary: true,
-              ),
           ],
-        ),
-      if (authorization == null)
-        ActionButton(
-          'Vincular PayPal',
-          busy || !pendingLoaded ? null : beginLink,
-        ),
-      if (!pendingLoaded)
-        ActionButton(
-          'Reintentar carga de vinculación',
-          busy ? null : restorePending,
-          secondary: true,
+          retry: reload,
         ),
       if (subscription != null)
         AsyncContent(
           subscription!,
           (value) => [
             Panel(
-              value.planName ?? 'Suscripción',
+              'Suscripción',
               children: [
-                Text(statusLabel(value.status)),
-                Text(
-                  value.benefitsActive
-                      ? 'Beneficios activos'
-                      : 'Beneficios pendientes',
-                ),
-                ...value.benefits.map(Text.new),
-                if (value.paidThrough != null)
-                  Text('Pagada hasta ${displayDate(value.paidThrough)}'),
-                if (value.error != null) Text(statusLabel(value.error!)),
-                if (value.url != null)
-                  ActionButton(
-                    'Continuar aprobación',
-                    busy ? null : () => run(() => openPayPal(value.url!)),
-                  ),
+                ...subscriptionFacts(value),
                 if (value.id != null) ...[
+                  if (value.status == 'APPROVAL_PENDING' &&
+                      value.url != null &&
+                      value.consentExpiresAt?.isAfter(DateTime.now()) == true)
+                    ActionButton(
+                      'Continuar aprobación',
+                      enabled
+                          ? () => approve(
+                              'subscription-return',
+                              value.id!,
+                              value.url!,
+                            )
+                          : null,
+                    ),
                   ActionButton(
                     'Actualizar suscripción',
-                    busy
+                    busy || widget.commands.busy
                         ? null
                         : () => run(() async {
-                            final checked = await widget.repository
-                                .refreshSubscription(value.id!);
-                            if (mounted) {
-                              setState(
-                                () => subscription = Future.value(checked),
-                              );
-                            }
+                            await repository.refreshSubscription(value.id!);
+                            if (mounted) reload();
                           }),
                     secondary: true,
                   ),
@@ -250,109 +437,137 @@ class _BillingWorkspaceState extends State<BillingWorkspace>
                   ].contains(value.status))
                     ActionButton(
                       'Recuperar aprobación',
-                      busy
-                          ? null
-                          : () => run(() async {
-                              final checked = await widget.repository
-                                  .resumeSubscription(value.id!, value.version);
-                              if (mounted) {
-                                setState(
-                                  () => subscription = Future.value(checked),
-                                );
-                              }
-                              if (checked.url != null) {
-                                await openPayPal(checked.url!);
-                              }
-                            }),
+                      enabled
+                          ? () => run(() async {
+                              await repository.resumeSubscription(
+                                value.id!,
+                                value.version,
+                              );
+                              if (mounted) reload();
+                            })
+                          : null,
                       secondary: true,
                     ),
                   if (!value.canStart)
                     ActionButton(
                       'Cancelar suscripción',
-                      busy
-                          ? null
-                          : () => editOperation(
+                      enabled
+                          ? () => confirmThen(
                               context,
-                              OperationForm('Cancelar suscripción', const {}, (
-                                _,
-                                _,
-                              ) async {
-                                await widget.repository.cancelSubscription(
-                                  value.id!,
-                                );
+                              'Cancelar suscripción',
+                              'Se solicitará cancelar esta suscripción.',
+                              () => run(() async {
+                                await repository.cancelSubscription(value.id!);
+                                if (mounted) reload();
                               }),
-                              reload,
-                            ),
+                            )
+                          : null,
                       secondary: true,
                     ),
                 ],
-                if (value.canStart && plans != null)
+              ],
+            ),
+            if (value.canStart)
+              AsyncContent(usable ??= widget.commands.usableMethods(), (
+                available,
+              ) {
+                final method = available.length == 1
+                    ? available.single
+                    : available
+                          .where((m) => m.id == selectedMethod)
+                          .firstOrNull;
+                return [
+                  if (available.isEmpty)
+                    const Notice(
+                      'Vincula un medio de pago de empresa para continuar.',
+                    ),
+                  if (available.isNotEmpty)
+                    DropdownButtonFormField<String>(
+                      key: ValueKey(method?.id),
+                      initialValue: method?.id,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Medio para la suscripción',
+                      ),
+                      items: [
+                        for (final item in available)
+                          DropdownMenuItem(
+                            value: item.id,
+                            child: Text(item.label),
+                          ),
+                      ],
+                      onChanged: enabled
+                          ? (value) => setState(() => selectedMethod = value)
+                          : null,
+                    ),
                   AsyncContent(
-                    plans!,
-                    (available) => [
-                      for (final plan in available)
+                    plans ??= repository.plans(),
+                    (catalog) => [
+                      for (final plan in catalog)
                         Panel(
                           plan.name,
                           children: [
                             Text(plan.description),
-                            Text('${plan.currency} ${plan.amount}'),
+                            Text(
+                              '${plan.currency} ${plan.amount} · ${plan.interval == 'MONTH' ? 'al mes' : plan.interval}',
+                            ),
+                            if (plan.demonstration)
+                              const Text('Plan de demostración'),
                             ...plan.benefits.map(Text.new),
+                            if (plan.error != null)
+                              Text(statusLabel(plan.error!)),
                             ActionButton(
                               'Elegir plan',
-                              busy || !plan.available || methodId == null
+                              !enabled || !plan.available || method == null
                                   ? null
-                                  : () => editOperation(
-                                      context,
-                                      OperationForm(
-                                        'Confirmar suscripción',
-                                        const {},
-                                        (_, request) async {
-                                          final result = await widget.repository
-                                              .beginSubscription(
-                                                plan.id,
-                                                methodId!,
-                                                request,
-                                              );
-                                          if (mounted) {
-                                            setState(
-                                              () => subscription = Future.value(
-                                                result,
-                                              ),
-                                            );
-                                          }
-                                          if (result.url != null) {
-                                            await openPayPal(result.url!);
-                                          }
-                                        },
+                                  : () => start(
+                                      'Confirmar suscripción',
+                                      '${plan.name} · ${plan.currency} ${plan.amount}. Medio: ${method.label}.',
+                                      PendingBillingCommand(
+                                        BillingAction.subscribe,
+                                        widget.commands.owner,
+                                        method: method.id,
+                                        plan: plan.id,
                                       ),
-                                      reload,
                                     ),
                             ),
                           ],
                         ),
                     ],
+                    retry: reload,
                   ),
-              ],
-            ),
+                ];
+              }, retry: reload),
             ActionButton(
               'Historial de suscripciones',
               () => openPage(
                 context,
                 RemoteList<Subscription>(
                   'Suscripciones',
-                  widget.repository.subscriptions,
+                  repository.subscriptions,
                   (context, item) => Panel(
                     item.planName ?? 'Suscripción',
-                    children: [
-                      Text(statusLabel(item.status)),
-                      if (item.paidThrough != null)
-                        Text(displayDate(item.paidThrough)),
-                    ],
+                    onTap: item.id == null
+                        ? null
+                        : () => openPage(
+                            context,
+                            SubscriptionDetail(repository, item.id!),
+                          ),
+                    children: subscriptionFacts(item),
                   ),
                 ),
               ),
               secondary: true,
             ),
+            if (widget.subscriptionId != null)
+              ActionButton(
+                'Ver suscripción del retorno',
+                () => openPage(
+                  context,
+                  SubscriptionDetail(repository, widget.subscriptionId!),
+                ),
+                secondary: true,
+              ),
           ],
           retry: reload,
         ),
@@ -361,150 +576,305 @@ class _BillingWorkspaceState extends State<BillingWorkspace>
   );
 }
 
+class SubscriptionDetail extends StatelessWidget {
+  const SubscriptionDetail(this.repository, this.id, {super.key});
+  final SandboxBillingRepository repository;
+  final String id;
+  @override
+  Widget build(BuildContext context) => Screen(
+    'Detalle de suscripción',
+    children: [
+      AsyncContent(
+        repository.subscription(id),
+        (value) => subscriptionFacts(value),
+      ),
+    ],
+  );
+}
+
 class CompensationScreen extends StatefulWidget {
   const CompensationScreen(
-    this.repository,
+    this.commands,
     this.collaboration,
     this.brand, {
     super.key,
   });
-  final SandboxBillingRepository repository;
+  final BillingCommands commands;
   final String collaboration;
   final bool brand;
   @override
   State<CompensationScreen> createState() => _CompensationScreenState();
 }
 
-class _CompensationScreenState extends State<CompensationScreen> {
-  late Future<BillingCompensation> value = widget.repository.compensation(
-    widget.collaboration,
-  );
-  late Future<PagedResult<BillingMethod>> methods = widget.repository.methods(
-    0,
-  );
-  String? methodId;
-  void reload() => setState(
-    () => value = widget.repository.compensation(widget.collaboration),
+class _CompensationScreenState extends State<CompensationScreen>
+    with FormStateActions<CompensationScreen>, WidgetsBindingObserver {
+  SandboxBillingRepository get repository => widget.commands.repository;
+  Future<BillingCompensation>? value;
+  Future<List<BillingMethod>>? methods;
+  String? selectedMethod;
+  bool get enabled =>
+      !busy &&
+      widget.commands.loaded &&
+      !widget.commands.busy &&
+      widget.commands.pending == null;
+  @override
+  void initState() {
+    super.initState();
+    widget.commands.addListener(changed);
+    WidgetsBinding.instance.addObserver(this);
+    Future.microtask(() {
+      if (mounted) initialize();
+    });
+  }
+
+  void changed() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    widget.commands.removeListener(changed);
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  Future<void> initialize() => run(() async {
+    await widget.commands.restore();
+    if (mounted) reload();
+  });
+  void reload() => setState(() {
+    value = repository.compensation(widget.collaboration);
+    methods = null;
+  });
+  Future<void> refresh() => run(() async {
+    final returned = await widget.commands.checkBrowserReturn();
+    final record = returned?.compensation;
+    final checked = record?.collaboration == widget.collaboration
+        ? record!
+        : await repository.refreshPayment(widget.collaboration);
+    if (mounted) {
+      setState(() {
+        value = Future.value(checked);
+      });
+    }
+  });
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        !busy &&
+        ModalRoute.of(context)?.isCurrent == true) {
+      refresh();
+    }
+  }
+
+  Future<void> start(
+    String label,
+    String detail,
+    PendingBillingCommand command,
+  ) => confirmThen(
+    context,
+    label,
+    detail,
+    () => run(() async {
+      try {
+        await widget.commands.start(command);
+      } finally {
+        if (mounted) reload();
+      }
+    }),
   );
   @override
   Widget build(BuildContext context) => Screen(
     'Compensación',
     children: [
+      ...feedback,
       const Notice('PayPal Sandbox'),
-      AsyncContent(
-        value,
-        (record) => [
-          Panel(
-            '${record.currency} ${record.amount}',
-            children: [
-              Text(record.description),
-              Text(statusLabel(record.status)),
-              if (record.fundingStatus != null)
-                Text('Ingreso · ${statusLabel(record.fundingStatus!)}'),
-              if (record.payoutStatus != null)
-                Text('Envío al creador · ${statusLabel(record.payoutStatus!)}'),
-              if (record.reason != null) Text(statusLabel(record.reason!)),
-            ],
-          ),
-          if (widget.brand && record.actions.contains('INITIATE_PAYMENT')) ...[
-            if (!record.funded)
-              AsyncContent(
-                methods,
-                (page) => [
-                  for (final method in page.items.where(
-                    (m) => m.status == 'ACTIVE' && m.purpose == 'PAYMENT',
-                  ))
+      PendingBillingPanel(
+        widget.commands,
+        reload,
+        collaboration: widget.collaboration,
+      ),
+      if (!widget.commands.loaded)
+        ActionButton('Reintentar carga de pagos', busy ? null : initialize),
+      if (value != null)
+        AsyncContent(
+          value!,
+          (record) => [
+            Panel(
+              '${record.currency} ${record.amount}',
+              children: [
+                Text(record.description),
+                Text(statusLabel(record.status)),
+                Text('${record.provider} · ${record.environment}'),
+                if (record.type != null) Text(statusLabel(record.type!)),
+                if (record.fundingStatus != null)
+                  Text('Ingreso · ${statusLabel(record.fundingStatus!)}'),
+                if (record.fundedAt != null)
+                  Text('Ingreso confirmado ${displayDate(record.fundedAt)}'),
+                if (record.payoutStatus != null)
+                  Text(
+                    'Envío al creador · ${statusLabel(record.payoutStatus!)}',
+                  ),
+                if (record.paidAt != null)
+                  Text('Pagada ${displayDate(record.paidAt)}'),
+                if (record.error != null) Text(statusLabel(record.error!)),
+                if (record.reason != null) Text(statusLabel(record.reason!)),
+                if (record.openIncidentCount > 0)
+                  Text('${record.openIncidentCount} incidencias abiertas'),
+              ],
+            ),
+            if (widget.brand &&
+                record.canPay &&
+                record.actions.contains('INITIATE_PAYMENT')) ...[
+              if (!record.funded)
+                AsyncContent(methods ??= widget.commands.usableMethods(), (
+                  available,
+                ) {
+                  final method = available.length == 1
+                      ? available.single
+                      : available
+                            .where((m) => m.id == selectedMethod)
+                            .firstOrNull;
+                  return [
+                    if (available.isEmpty)
+                      const Notice(
+                        'Vincula un medio de pago de empresa para continuar.',
+                      ),
+                    if (available.isNotEmpty)
+                      DropdownButtonFormField<String>(
+                        key: ValueKey(method?.id),
+                        initialValue: method?.id,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Medio de pago',
+                        ),
+                        items: [
+                          for (final item in available)
+                            DropdownMenuItem(
+                              value: item.id,
+                              child: Text(item.label),
+                            ),
+                        ],
+                        onChanged: enabled
+                            ? (value) => setState(() => selectedMethod = value)
+                            : null,
+                      ),
                     ActionButton(
-                      method.label,
-                      () => setState(() => methodId = method.id),
-                      secondary: methodId != method.id,
+                      'Iniciar pago',
+                      !enabled || method == null
+                          ? null
+                          : () => start(
+                              'Iniciar pago Sandbox',
+                              '${record.currency} ${record.amount}. Medio: ${method.label}. PayPal solicitará tu aprobación.',
+                              PendingBillingCommand(
+                                BillingAction.fund,
+                                record.collaboration,
+                                version: record.version,
+                                method: method.id,
+                              ),
+                            ),
                     ),
-                ],
+                  ];
+                }, retry: reload),
+              if (record.funded)
+                ActionButton(
+                  'Enviar compensación',
+                  enabled
+                      ? () => start(
+                          'Enviar compensación',
+                          'El importe ya ingresó. Se solicitará el envío al creador sin iniciar otro cobro.',
+                          PendingBillingCommand(
+                            BillingAction.fund,
+                            record.collaboration,
+                            version: record.version,
+                          ),
+                        )
+                      : null,
+                ),
+            ],
+            if (widget.brand &&
+                record.canPay &&
+                record.actions.contains('CONFIRM_FUNDING') &&
+                !record.funded) ...[
+              if (record.url != null)
+                ActionButton(
+                  'Continuar en PayPal',
+                  enabled
+                      ? () => run(
+                          () => widget.commands.openBrowser(
+                            PayPalReturn(
+                              'compensation-return',
+                              record.collaboration,
+                            ),
+                            record.url!,
+                            openPayPal,
+                          ),
+                        )
+                      : null,
+                  secondary: true,
+                ),
+              ActionButton(
+                'Confirmar ingreso',
+                enabled
+                    ? () => start(
+                        'Confirmar ingreso Sandbox',
+                        'Confirma después de aprobar en PayPal. El envío al creador se verifica por separado.',
+                        PendingBillingCommand(
+                          BillingAction.confirm,
+                          record.collaboration,
+                          version: record.version,
+                        ),
+                      )
+                    : null,
+              ),
+            ],
+            if (widget.brand)
+              ActionButton(
+                'Ir a medios de pago',
+                () =>
+                    openPage(context, BillingWorkspace(widget.commands, true)),
+                secondary: true,
               ),
             ActionButton(
-              record.funded ? 'Enviar compensación' : 'Iniciar pago',
-              !record.funded && methodId == null
-                  ? null
-                  : () => editOperation(
-                      context,
-                      OperationForm('Confirmar operación', const {}, (
-                        _,
-                        request,
-                      ) async {
-                        final result = await widget.repository.beginPayment(
-                          record,
-                          methodId,
-                          request,
-                        );
-                        if (result.url != null) await openPayPal(result.url!);
-                      }),
-                      reload,
-                    ),
+              'Actualizar estado del envío',
+              busy || widget.commands.busy ? null : refresh,
+              secondary: true,
             ),
-          ],
-          if (record.url != null)
             ActionButton(
-              'Continuar en PayPal',
-              () => editOperation(
+              'Historial financiero',
+              () => openPage(
                 context,
-                OperationForm(
-                  'Abrir PayPal',
-                  const {},
-                  (_, _) => openPayPal(record.url!),
+                RemoteList<CompensationAudit>(
+                  'Historial financiero',
+                  (page) => repository.compensationHistory(
+                    record.collaboration,
+                    page,
+                  ),
+                  (context, item) => Panel(
+                    statusLabel(item.type),
+                    children: [
+                      Text(displayDate(item.time)),
+                      Text(
+                        item.actor == null
+                            ? 'El sistema'
+                            : item.actor == widget.commands.owner
+                            ? 'Tú'
+                            : 'Contraparte',
+                      ),
+                    ],
+                  ),
                 ),
-                reload,
               ),
               secondary: true,
             ),
-          if (widget.brand &&
-              record.actions.contains('CONFIRM_FUNDING') &&
-              !record.funded)
             ActionButton(
-              'Confirmar ingreso',
-              () => editOperation(
-                context,
-                OperationForm('Confirmar ingreso', const {}, (
-                  _,
-                  request,
-                ) async {
-                  await widget.repository.confirmPayment(record, request);
-                }),
-                reload,
-              ),
+              'Consultar estado',
+              busy ? null : reload,
+              secondary: true,
             ),
-          ActionButton(
-            'Actualizar estado del envío',
-            () => editOperation(
-              context,
-              OperationForm('Actualizar estado', const {}, (_, _) async {
-                await widget.repository.refreshPayment(record.collaboration);
-              }),
-              reload,
-            ),
-            secondary: true,
-          ),
-          ActionButton(
-            'Historial financiero',
-            () => openPage(
-              context,
-              RemoteList<CompensationAudit>(
-                'Historial financiero',
-                (page) => widget.repository.compensationHistory(
-                  record.collaboration,
-                  page,
-                ),
-                (context, item) => Panel(
-                  statusLabel(item.type),
-                  children: [Text(displayDate(item.time))],
-                ),
-              ),
-            ),
-            secondary: true,
-          ),
-          ActionButton('Consultar estado', reload, secondary: true),
-        ],
-        retry: reload,
-      ),
+          ],
+          retry: reload,
+        ),
     ],
   );
 }

@@ -3,6 +3,9 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/infrastructure/api.dart';
+import '../core/domain/failure.dart';
+import '../features/billing/application/billing_commands.dart';
+import '../features/billing/infrastructure/remote_billing.dart';
 import '../core/infrastructure/secure_store.dart';
 import '../core/infrastructure/session_client.dart';
 
@@ -59,6 +62,32 @@ class Dependencies {
     session.token,
     isActive: () => this.session.acceptsToken(session.token),
   );
+
+  BillingCommands? _billingCommands;
+  int? _billingGeneration;
+  BillingCommands billingCommands(Session owner) {
+    final generation = session.generation;
+    if (session.session?.token != owner.token ||
+        session.session?.account.id != owner.account.id ||
+        session.session?.expiresAt != owner.expiresAt) {
+      throw const Failure('La sesión cambió.', code: 'SESSION_CHANGED');
+    }
+    if (_billingCommands != null && _billingGeneration == generation) {
+      return _billingCommands!;
+    }
+    _billingGeneration = generation;
+    return _billingCommands = BillingCommands(
+      RemoteBilling(api, owner.token, owner.account.id),
+      storage,
+      owner.account.id,
+      owner.expiresAt,
+      brand: owner.account.isBrand,
+      isActive: () =>
+          session.generation == generation &&
+          session.session?.token == owner.token &&
+          session.session?.expiresAt == owner.expiresAt,
+    );
+  }
 
   void dispose() {
     session.dispose();
