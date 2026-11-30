@@ -1,12 +1,14 @@
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
 import '../domain/failure.dart';
 import '../domain/private_asset.dart';
 import 'ui.dart';
+import 'operation_draft.dart';
 
 class AssetPicker extends StatefulWidget {
   const AssetPicker(
@@ -15,20 +17,38 @@ class AssetPicker extends StatefulWidget {
     this.onChanged, {
     super.key,
     this.onBusy,
+    this.selection,
+    this.isActive,
   });
   final PrivateAssetRepository repository;
   final String path;
   final ValueChanged<List<PrivateAsset>> onChanged;
   final ValueChanged<bool>? onBusy;
+  final AttachmentSelection? selection;
+  final bool Function()? isActive;
   @override
   State<AssetPicker> createState() => _AssetPickerState();
 }
 
 class _AssetPickerState extends State<AssetPicker>
     with FormStateActions<AssetPicker> {
-  final assets = <PrivateAsset>[];
-  PrivateDocument? pending;
-  String? request;
+  late final selection = widget.selection ?? AttachmentSelection();
+  List<PrivateAsset> get assets => selection.assets;
+  PrivateDocument? get pending => selection.pending;
+  set pending(PrivateDocument? value) => selection.pending = value;
+  String? get request => selection.requestId;
+  set request(String? value) => selection.requestId = value;
+  bool get active => widget.isActive?.call() ?? mounted;
+  @override
+  void initState() {
+    super.initState();
+    if (selection.running != null) {
+      Future.microtask(() {
+        if (mounted) track(() => run(upload));
+      });
+    }
+  }
+
   Future<void> track(Future<void> Function() operation) async {
     widget.onBusy?.call(true);
     try {
@@ -43,18 +63,26 @@ class _AssetPickerState extends State<AssetPicker>
       final file = await openFile(
         acceptedTypeGroups: const [
           XTypeGroup(
-            label: 'Imágenes y PDF',
-            extensions: ['jpg', 'jpeg', 'png', 'pdf'],
-            mimeTypes: ['image/jpeg', 'image/png', 'application/pdf'],
+            label: 'Imágenes, PDF y video MP4',
+            extensions: ['jpg', 'jpeg', 'png', 'pdf', 'webp', 'mp4'],
+            mimeTypes: [
+              'image/jpeg',
+              'image/png',
+              'application/pdf',
+              'image/webp',
+              'video/mp4',
+            ],
             uniformTypeIdentifiers: [
               'public.jpeg',
               'public.png',
               'com.adobe.pdf',
+              'org.webmproject.webp',
+              'public.mpeg-4',
             ],
           ),
         ],
       );
-      if (file == null) return;
+      if (file == null || !active) return;
       if (await file.length() > 10 * 1024 * 1024) {
         throw const Failure('Adjunta un archivo de hasta 10 MB.');
       }
@@ -64,26 +92,57 @@ class _AssetPickerState extends State<AssetPicker>
         'jpeg': 'image/jpeg',
         'png': 'image/png',
         'pdf': 'application/pdf',
+        'webp': 'image/webp',
+        'mp4': 'video/mp4',
       }[extension];
-      if (mime == null) throw const Failure('Elige un archivo JPG, PNG o PDF.');
-      pending = PrivateDocument(file.name, mime, await file.readAsBytes());
+      if (mime == null) {
+        throw const Failure('Elige PDF, JPEG, PNG, WebP o MP4.');
+      }
+      final bytes = await file.readAsBytes();
+      if (!active) return;
+      pending = PrivateDocument(file.name, mime, bytes);
       request = const Uuid().v4();
       await upload();
     }),
   );
   Future<void> upload() async {
+    if (!active) return;
+    final running = selection.running;
+    if (running != null) {
+      await running;
+    } else {
+      final task = uploadPending();
+      selection.running = task;
+      try {
+        await task;
+      } on Failure catch (error) {
+        if (!error.uncertain &&
+            (error.status == null ||
+                (error.status! < 500 && ![408, 429].contains(error.status)))) {
+          pending = null;
+          request = null;
+        }
+        rethrow;
+      } finally {
+        selection.running = null;
+      }
+    }
+    if (mounted) {
+      setState(() {});
+      widget.onChanged(List.unmodifiable(assets));
+    }
+  }
+
+  Future<void> uploadPending() async {
     final asset = await widget.repository.upload(
       widget.path,
       pending!,
       request!,
     );
-    if (!mounted) return;
-    setState(() {
-      assets.add(asset);
-      pending = null;
-      request = null;
-    });
-    widget.onChanged(List.unmodifiable(assets));
+    if (!active) return;
+    if (!assets.any((existing) => existing.id == asset.id)) assets.add(asset);
+    pending = null;
+    request = null;
   }
 
   @override
@@ -121,35 +180,49 @@ class _AssetPickerState extends State<AssetPicker>
   );
 }
 
-Future<void> savePrivateAsset(
+Future<bool> savePrivateAsset(
   PrivateAssetRepository repository,
   String prefix,
   String id,
 ) async {
   final asset = await repository.details(prefix, id);
+  final name = asset.name.replaceAll(RegExp(r'[^a-zA-Z0-9._ -]'), '_');
   if (!kIsWeb &&
       [
-        TargetPlatform.iOS,
         TargetPlatform.android,
+        TargetPlatform.iOS,
       ].contains(defaultTargetPlatform)) {
-    final directory = await getApplicationDocumentsDirectory();
     final document = await repository.download(prefix, asset);
-    final safeName = document.name.replaceAll(RegExp(r'[^a-zA-Z0-9._ -]'), '_');
-    await XFile.fromData(
-      document.bytes,
-      mimeType: document.mediaType,
-      name: safeName,
-    ).saveTo('${directory.path}/${asset.id}_$safeName');
-    return;
+    return await const MethodChannel('collabpro/private_files')
+            .invokeMethod<bool>('save', {
+              'name': name,
+              'mediaType': asset.mediaType,
+              'bytes': document.bytes,
+            }) ??
+        false;
   }
-  final location = await getSaveLocation(suggestedName: asset.name);
-  if (location == null) return;
+  final location = await getSaveLocation(suggestedName: name);
+  if (location == null) return false;
   final document = await repository.download(prefix, asset);
   await XFile.fromData(
     document.bytes,
     mimeType: document.mediaType,
-    name: document.name,
+    name: name,
   ).saveTo(location.path);
+  return true;
+}
+
+Future<void> openEvidenceLink(String value) async {
+  final uri = Uri.tryParse(value);
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty) {
+    throw const Failure('El enlace debe ser HTTPS y no incluir credenciales.');
+  }
+  if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+    throw const Failure('No se pudo abrir el enlace.');
+  }
 }
 
 class AssetReference extends StatefulWidget {
@@ -174,23 +247,28 @@ class _AssetReferenceState extends State<AssetReference>
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       ...feedback,
-      if (widget.url != null)
-        SelectableText(widget.url!)
-      else if (widget.repository != null && widget.id != null)
+      if (widget.url != null) ...[
+        SelectableText(widget.url!),
+        ActionButton(
+          'Abrir enlace',
+          busy ? null : () => run(() => openEvidenceLink(widget.url!)),
+          secondary: true,
+        ),
+      ] else if (widget.repository != null && widget.id != null)
         ActionButton(
           'Guardar archivo adjunto',
           busy
               ? null
               : () => run(() async {
-                  await savePrivateAsset(
+                  final saved = await savePrivateAsset(
                     widget.repository!,
                     widget.prefix,
                     widget.id!,
                   );
-                  if (context.mounted) {
+                  if (context.mounted && saved) {
                     notify(
                       context,
-                      'Archivo guardado en Documentos de CollabPro.',
+                      'Archivo guardado en el destino seleccionado.',
                     );
                   }
                 }),

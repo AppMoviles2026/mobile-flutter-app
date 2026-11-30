@@ -87,17 +87,19 @@ class RemoteCollaborations implements CollaborationRepository {
   @override
   Future<PagedResult<DeliveryRecord>> deliveries(
     String collaboration,
-    int page,
-  ) => _page(
+    int page, {
+    String? status,
+  }) => _page(
     'collaborations/$collaboration/deliverables',
     page,
     CollaborationCodec.delivery,
+    status: status,
   );
   @override
   Future<DeliveryRecord> delivery(String id) async =>
       CollaborationCodec.delivery(await _get('deliverables/$id'));
   @override
-  Future<List<DeliveryRecord>> revisions(
+  Future<PagedResult<DeliveryRecord>> revisions(
     DeliveryRecord delivery,
     int page,
   ) async {
@@ -106,7 +108,7 @@ class RemoteCollaborations implements CollaborationRepository {
       token: token,
       query: {'page': '$page', 'size': '10'},
     ) as Json;
-    return (result['items'] as List)
+    final items = (result['items'] as List)
         .cast<Json>()
         .map(
           (revision) => CollaborationCodec.delivery({
@@ -114,13 +116,26 @@ class RemoteCollaborations implements CollaborationRepository {
             'collaborationId': delivery.collaborationId,
             'obligationId': delivery.obligationId,
             'version': delivery.version,
-            'status': delivery.status,
             'currentSubmission': revision['submission'],
             'currentReview': revision['review'],
+            'status':
+                (revision['review'] as Json?)?['decision'] ??
+                'PENDING_VALIDATION',
+            'correctionExtensions': revision['correctionExtensions'],
+            'effectiveCorrectionDeadline':
+                ((revision['correctionExtensions'] as List? ?? []).isNotEmpty)
+                ? (revision['correctionExtensions'] as List).last['deadline']
+                : (revision['review'] as Json?)?['correctionDeadline'],
             'availableActions': <String>[],
           }),
         )
         .toList();
+    return PagedResult(
+      items,
+      result['total'] as int,
+      result['page'] as int,
+      result['size'] as int,
+    );
   }
 
   @override
@@ -176,11 +191,13 @@ class RemoteCollaborations implements CollaborationRepository {
   @override
   Future<PagedResult<IncidentRecord>> incidents(
     String collaboration,
-    int page,
-  ) => _page(
+    int page, {
+    String? status,
+  }) => _page(
     'collaborations/$collaboration/incidents',
     page,
     CollaborationCodec.incident,
+    status: status,
   );
   @override
   Future<IncidentRecord> incident(String id) async =>
@@ -197,6 +214,10 @@ class RemoteCollaborations implements CollaborationRepository {
       row['status'] as String,
       terms['outcome'] as String,
       terms['description'] as String,
+      evidence: (terms['evidence'] as List? ?? [])
+          .cast<Json>()
+          .map(CollaborationCodec.reference)
+          .toList(),
     );
   });
   @override
@@ -225,6 +246,7 @@ class RemoteCollaborations implements CollaborationRepository {
     String requestId, {
     DeliveryRecord? delivery,
     DateTime? deadline,
+    List<ContentReference> evidence = const [],
   }) async {
     final result = await _post('incidents/${incident.id}/resolutions', {
       'requestId': requestId,
@@ -232,7 +254,7 @@ class RemoteCollaborations implements CollaborationRepository {
       'terms': {
         'outcome': outcome,
         'description': description,
-        'evidence': <Json>[],
+        'evidence': evidence.map(CollaborationCodec.referenceBody).toList(),
         if (delivery != null) ...{
           'deliverableId': delivery.id,
           'submissionId': delivery.submissionId,

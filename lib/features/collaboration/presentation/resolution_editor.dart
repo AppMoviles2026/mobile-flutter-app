@@ -4,6 +4,7 @@ import '../../../core/domain/failure.dart';
 import '../../../core/presentation/ui.dart';
 import '../../../core/presentation/workspace_ui.dart';
 import '../domain/workspace.dart';
+import '../application/workspace_actions.dart';
 import 'workspace_screen.dart';
 
 class ResolutionEditor extends StatefulWidget {
@@ -16,6 +17,7 @@ class ResolutionEditor extends StatefulWidget {
 
 class _ResolutionEditorState extends State<ResolutionEditor> {
   late Future<List<DeliveryRecord>> deliveries = load();
+  final validatedRequests = <String>{};
   Future<List<DeliveryRecord>> load() async {
     final result = <DeliveryRecord>[];
     for (var page = 0; ; page++) {
@@ -48,7 +50,9 @@ class _ResolutionEditorState extends State<ResolutionEditor> {
             Notice(
               errorText(state.error!),
               error: true,
-              retry: () => setState(() => deliveries = load()),
+              retry: () => setState(() {
+                deliveries = load();
+              }),
             ),
           ],
         );
@@ -59,6 +63,7 @@ class _ResolutionEditorState extends State<ResolutionEditor> {
         const {
           'outcome': 'Resultado',
           'description': 'Descripción',
+          'evidence': 'Enlaces HTTPS de evidencia (uno por línea, opcional)',
           'delivery': 'Entrega para ampliar corrección (opcional)',
           'deadline': 'Nuevo plazo de corrección (opcional)',
         },
@@ -75,10 +80,29 @@ class _ResolutionEditorState extends State<ResolutionEditor> {
                 .where((piece) => piece.id == fields['delivery'])
                 .firstOrNull;
             deadline = inputDate(fields['deadline']!);
-            if (delivery == null || !deadline.isAfter(DateTime.now())) {
-              throw const Failure('Selecciona la entrega y un plazo futuro.');
+            if (delivery == null ||
+                (!validatedRequests.contains(request) &&
+                    !deadline.isAfter(DateTime.now())) ||
+                (delivery.correctionDeadline != null &&
+                    !deadline.isAfter(delivery.correctionDeadline!))) {
+              throw const Failure(
+                'Selecciona la entrega y un plazo futuro posterior al plazo actual.',
+              );
             }
           }
+          final evidence = [
+            for (final line
+                in fields['evidence']!
+                    .split('\n')
+                    .where((line) => line.trim().isNotEmpty))
+              ContentReference(url: line.trim()),
+            for (final id
+                in fields['_assets']!.split(',').where((id) => id.isNotEmpty))
+              ContentReference(assetId: id),
+          ];
+          WorkspaceActions(widget.workspace.repository)
+              .validateEvidence(evidence);
+          validatedRequests.add(request);
           await widget.workspace.repository.proposeResolution(
             widget.incident,
             outcome,
@@ -86,8 +110,15 @@ class _ResolutionEditorState extends State<ResolutionEditor> {
             request,
             delivery: delivery,
             deadline: deadline,
+            evidence: evidence,
           );
         },
+        drafts: widget.workspace.drafts,
+        operationKey:
+            '${widget.incident.collaborationId}/resolution/${widget.incident.id}',
+        assetRepository: widget.workspace.assets,
+        assetPath:
+            'collaborations/${widget.incident.collaborationId}/incident-assets',
         choices: {
           'delivery': {
             for (final piece in pieces)

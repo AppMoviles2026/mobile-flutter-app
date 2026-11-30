@@ -6,7 +6,17 @@ class WorkspaceActions {
   final CollaborationRepository repository;
 
   void validateReference(ContentReference value) {
-    if (value.assetId != null) return;
+    if ((value.assetId != null) == (value.url != null)) {
+      throw const Failure('Usa un enlace o un archivo por referencia.');
+    }
+    if (value.assetId != null) {
+      if (value.assetId!.trim().isEmpty) {
+        throw const Failure(
+          'Selecciona un archivo o ingresa un enlace de contenido.',
+        );
+      }
+      return;
+    }
     final uri = Uri.tryParse(value.url ?? '');
     if (uri == null ||
         uri.scheme != 'https' ||
@@ -25,8 +35,23 @@ class WorkspaceActions {
         'Agrega evidencia y revisa la longitud de la descripción.',
       );
     }
-    for (final item in content.evidence) {
-      validateReference(item);
+    validateEvidence(content.evidence);
+  }
+
+  void validateEvidence(List<ContentReference> evidence) {
+    if (evidence.length > 10) {
+      throw const Failure('Agrega como máximo 10 evidencias.');
+    }
+    final seen = <String>{};
+    for (final reference in evidence) {
+      validateReference(reference);
+      if (!seen.add(
+        reference.assetId == null
+            ? 'url:${reference.url}'
+            : 'asset:${reference.assetId}',
+      )) {
+        throw const Failure('No repitas la misma evidencia.');
+      }
     }
   }
 

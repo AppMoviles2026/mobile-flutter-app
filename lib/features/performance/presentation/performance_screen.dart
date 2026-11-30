@@ -310,21 +310,12 @@ class _EvidenceScreenState extends State<EvidenceScreen> {
               ),
               ...metricRows(evidence.metrics),
               for (final reference in evidence.references)
-                if (reference.url != null)
-                  SelectableText(reference.url!)
-                else if (widget.assets != null && reference.assetId != null)
-                  ActionButton('Guardar archivo adjunto', () async {
-                    try {
-                      await savePrivateAsset(
-                        widget.assets!,
-                        'performance-assets',
-                        reference.assetId!,
-                      );
-                      if (context.mounted) notify(context, 'Archivo guardado.');
-                    } on Object catch (error) {
-                      if (context.mounted) notify(context, errorText(error));
-                    }
-                  }, secondary: true),
+                AssetReference(
+                  widget.assets,
+                  'performance-assets',
+                  url: reference.url,
+                  id: reference.assetId,
+                ),
               if (evidence.observations != null) Text(evidence.observations!),
             ],
           ),

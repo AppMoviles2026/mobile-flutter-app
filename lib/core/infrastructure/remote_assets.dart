@@ -40,8 +40,12 @@ class RemoteAssets implements PrivateAssetRepository {
           'image/jpeg',
           'image/png',
           'application/pdf',
+          'image/webp',
+          'video/mp4',
         ].contains(document.mediaType)) {
-      throw const Failure('Adjunta un archivo JPG, PNG o PDF de hasta 10 MB.');
+      throw const Failure(
+        'Adjunta PDF, JPEG, PNG, WebP o MP4 de hasta 10 MiB.',
+      );
     }
     final request = http.MultipartRequest('POST', api.base.resolve(path))
       ..followRedirects = false
@@ -63,11 +67,22 @@ class RemoteAssets implements PrivateAssetRepository {
           .send(request)
           .then(http.Response.fromStream)
           .timeout(const Duration(seconds: 40));
-      final row = jsonDecode(utf8.decode(response.bodyBytes)) as Json;
+      Json row = {};
+      try {
+        row = jsonDecode(utf8.decode(response.bodyBytes)) as Json;
+      } on Object {
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          throw const Failure(
+            'No se pudo confirmar la carga. Reintenta el mismo archivo.',
+            uncertain: true,
+          );
+        }
+      }
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw Failure(
           row['message'] as String? ?? 'No se pudo adjuntar el archivo.',
           status: response.statusCode,
+          code: row['code'] as String?,
         );
       }
       return _map(row['asset'] as Json);

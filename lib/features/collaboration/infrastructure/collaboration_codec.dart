@@ -109,6 +109,16 @@ class CollaborationCodec {
       actions(row['availableActions']),
       review?['observations'] as String?,
       DateTime.tryParse(text(row, 'effectiveCorrectionDeadline')),
+      extensions: (row['correctionExtensions'] as List? ?? [])
+          .cast<Json>()
+          .map(
+            (entry) => CorrectionExtension(
+              date(entry, 'previousDeadline'),
+              date(entry, 'deadline'),
+              date(entry, 'acceptedAt'),
+            ),
+          )
+          .toList(),
     );
   }
 

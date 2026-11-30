@@ -1,4 +1,5 @@
 import '../core/infrastructure/remote_assets.dart';
+import '../core/presentation/operation_draft.dart';
 import '../features/billing/presentation/sandbox_screen.dart';
 import '../features/billing/infrastructure/remote_billing.dart';
 import '../features/campaign/infrastructure/remote_applicants.dart';
@@ -13,7 +14,8 @@ import 'dependencies.dart';
 
 class ConnectedWorkspace {
   ConnectedWorkspace(this.dependencies, this.session)
-    : collaborations = RemoteCollaborations(dependencies.api, session.token),
+    : _sessionGeneration = dependencies.session.generation,
+      collaborations = RemoteCollaborations(dependencies.api, session.token),
       billing = RemoteBilling(
         dependencies.api,
         session.token,
@@ -25,7 +27,14 @@ class ConnectedWorkspace {
         RemoteBusinessProfile(dependencies.api, session.token),
       );
 
+  late final collaborationDrafts = OperationDrafts(
+    () =>
+        dependencies.session.generation == _sessionGeneration &&
+        dependencies.session.session?.token == session.token &&
+        dependencies.session.session?.expiresAt == session.expiresAt,
+  );
   RemoteAssets get assets => RemoteAssets(dependencies.api, session.token);
+  final int _sessionGeneration;
   final Dependencies dependencies;
   final Session session;
   final RemoteCollaborations collaborations;
@@ -36,6 +45,7 @@ class ConnectedWorkspace {
 
   CollaborationWorkspace get collaborationScreen => CollaborationWorkspace(
     collaborations,
+    drafts: collaborationDrafts,
     assets: assets,
     brand: session.account.isBrand,
     results: (id) => PerformanceScreen(

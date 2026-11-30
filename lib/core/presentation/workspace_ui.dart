@@ -1,8 +1,8 @@
 import '../domain/private_asset.dart';
 import 'asset_picker.dart';
+import 'operation_draft.dart';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:uuid/uuid.dart';
 
 import '../domain/failure.dart';
 import 'ui.dart';
@@ -60,6 +60,8 @@ String statusLabel(String value) =>
       'DISPUTED': 'En disputa',
       'UNDER_REVIEW': 'En revisión',
       'APPROVED': 'Aprobado',
+      'PENDING_VALIDATION': 'Pendiente de validación',
+      'RESOLUTION_PROPOSED': 'Resolución propuesta',
       'SUBMITTED': 'Presentado',
       'OPEN': 'Abierta',
       'RESOLVED': 'Resuelta',
@@ -93,26 +95,50 @@ class RemoteList<T> extends StatefulWidget {
     super.key,
     this.embedded = false,
     this.actions = const [],
+    this.statuses = const [],
+    this.loadFiltered,
   });
   final String title;
   final Future<PagedResult<T>> Function(int) load;
   final Widget Function(BuildContext, T) card;
   final bool embedded;
   final List<Widget> actions;
+  final List<String> statuses;
+  final Future<PagedResult<T>> Function(int, String?)? loadFiltered;
   @override
   State<RemoteList<T>> createState() => _RemoteListState<T>();
 }
 
 class _RemoteListState<T> extends State<RemoteList<T>> {
   int page = 0;
-  late Future<PagedResult<T>> items = widget.load(page);
-  void reload() => setState(() => items = widget.load(page));
+  String? status;
+  Future<PagedResult<T>> fetch() =>
+      widget.loadFiltered?.call(page, status) ?? widget.load(page);
+  late Future<PagedResult<T>> items = fetch();
+  void reload() => setState(() {
+    items = fetch();
+  });
   @override
   Widget build(BuildContext context) => Screen(
     widget.title,
     embedded: widget.embedded,
     children: [
       ...widget.actions,
+      if (widget.statuses.isNotEmpty)
+        DropdownButtonFormField<String>(
+          initialValue: status,
+          decoration: const InputDecoration(labelText: 'Estado'),
+          items: [
+            const DropdownMenuItem<String>(value: null, child: Text('Todos')),
+            for (final value in widget.statuses)
+              DropdownMenuItem(value: value, child: Text(statusLabel(value))),
+          ],
+          onChanged: (value) {
+            status = value;
+            page = 0;
+            reload();
+          },
+        ),
       AsyncContent(
         items,
         (result) => [
@@ -164,14 +190,20 @@ class OperationForm extends StatefulWidget {
     this.assetRepository,
     this.assetPath,
     this.choices = const {},
+    this.assetChoiceFields = const {},
+    this.drafts,
+    this.operationKey,
   });
   final String title;
+  final OperationDrafts? drafts;
+  final String? operationKey;
   final Map<String, String> fields;
   final Map<String, String> initial;
   final String? help;
   final PrivateAssetRepository? assetRepository;
   final String? assetPath;
   final Map<String, Map<String, String>> choices;
+  final Set<String> assetChoiceFields;
   final Future<void> Function(Map<String, String>, String requestId) submit;
   @override
   State<OperationForm> createState() => _OperationFormState();
@@ -181,13 +213,56 @@ class _OperationFormState extends State<OperationForm>
     with FormStateActions<OperationForm> {
   late final entries = {
     for (final key in widget.fields.keys)
-      key: TextEditingController(text: widget.initial[key]),
+      key: TextEditingController(
+        text: operation.fields[key] ?? widget.initial[key],
+      ),
   };
-  String? requestId;
-  List<PrivateAsset> attachments = [];
+  late final operation = widget.drafts != null && widget.operationKey != null
+      ? widget.drafts!.obtain(widget.operationKey!)
+      : OperationDraft(() => mounted);
+  String? get requestId => operation.requestId;
+  List<PrivateAsset> get attachments => operation.attachments.assets;
+  @override
+  void initState() {
+    super.initState();
+    operation.title = widget.title;
+    operation.addListener(changed);
+    for (final entry in entries.entries) {
+      operation.fields.putIfAbsent(entry.key, () => entry.value.text);
+      entry.value.addListener(() {
+        if (!operation.locked) operation.fields[entry.key] = entry.value.text;
+      });
+    }
+    if (operation.failure != null) error = errorText(operation.failure!);
+    if (operation.running != null) {
+      Future.microtask(() {
+        if (mounted) {
+          run(() async {
+            await operation.running;
+          });
+        }
+      });
+    }
+  }
+
+  void changed() {
+    if (mounted) setState(() {});
+  }
+
+  Map<String, String>? choices(String field) {
+    if (!widget.assetChoiceFields.contains(field)) {
+      return widget.choices[field] ?? defaultChoices(field);
+    }
+    return {
+      ...?widget.choices[field],
+      for (final asset in attachments) asset.id: asset.name,
+    };
+  }
+
   bool uploading = false;
   @override
   void dispose() {
+    operation.removeListener(changed);
     for (final field in entries.values) {
       field.dispose();
     }
@@ -195,24 +270,11 @@ class _OperationFormState extends State<OperationForm>
   }
 
   Future<void> submit() => run(() async {
-    requestId ??= const Uuid().v4();
-    try {
-      await widget.submit({
-        for (final entry in entries.entries) entry.key: entry.value.text.trim(),
-        '_assets': attachments.map((asset) => asset.id).join(','),
-      }, requestId!);
-    } on Failure catch (error) {
-      if (!error.uncertain &&
-          error.status != 409 &&
-          (error.status == null || error.status! < 500)) {
-        setState(() => requestId = null);
-      }
-      rethrow;
-    } on FormatException {
-      if (mounted) setState(() => requestId = null);
-      rethrow;
-    }
-    if (mounted) {
+    await operation.execute(widget.submit, {
+      for (final entry in entries.entries) entry.key: entry.value.text.trim(),
+      '_assets': attachments.map((asset) => asset.id).join(','),
+    });
+    if (mounted && operation.completed) {
       notify(context, 'Cambios guardados.');
       Navigator.pop(context, true);
     }
@@ -224,8 +286,7 @@ class _OperationFormState extends State<OperationForm>
       if (widget.help != null) Notice(widget.help!),
       ...feedback,
       for (final entry in entries.entries)
-        if ((widget.choices[entry.key] ?? defaultChoices(entry.key))
-            case final options?)
+        if (choices(entry.key) case final options?)
           DropdownButtonFormField<String>(
             initialValue: options.containsKey(entry.value.text)
                 ? entry.value.text
@@ -235,7 +296,7 @@ class _OperationFormState extends State<OperationForm>
               for (final option in options.entries)
                 DropdownMenuItem(value: option.key, child: Text(option.value)),
             ],
-            onChanged: busy || requestId != null
+            onChanged: busy || operation.locked
                 ? null
                 : (value) => entry.value.text = value ?? '',
           )
@@ -252,15 +313,19 @@ class _OperationFormState extends State<OperationForm>
                 ].contains(entry.key)
                 ? 3
                 : 1,
-            enabled: !busy && requestId == null,
+            enabled: !busy && !operation.locked,
           ),
       if (widget.assetRepository != null && widget.assetPath != null)
         AbsorbPointer(
-          absorbing: busy || requestId != null,
+          absorbing: busy || operation.locked,
           child: AssetPicker(
             widget.assetRepository!,
             widget.assetPath!,
-            (assets) => attachments = assets,
+            (_) {
+              if (mounted) setState(() {});
+            },
+            selection: operation.attachments,
+            isActive: operation.isActive,
             onBusy: (value) {
               if (mounted) setState(() => uploading = value);
             },
@@ -270,7 +335,16 @@ class _OperationFormState extends State<OperationForm>
         const Notice(
           'Puedes reintentar la misma operación. Consulta el estado si hay un conflicto.',
         ),
-      ActionButton('Confirmar', busy || uploading ? null : submit),
+      ActionButton(
+        requestId == null ? 'Confirmar' : 'Reintentar la misma operación',
+        busy ||
+                uploading ||
+                operation.attachments.pending != null ||
+                operation.attachments.running != null ||
+                operation.running != null
+            ? null
+            : submit,
+      ),
     ],
   );
 }

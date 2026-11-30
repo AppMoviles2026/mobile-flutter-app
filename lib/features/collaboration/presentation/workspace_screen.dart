@@ -1,4 +1,6 @@
 import 'resolution_editor.dart';
+import '../../../core/domain/failure.dart';
+import '../../../core/presentation/operation_draft.dart';
 import '../../../core/domain/private_asset.dart';
 import '../../../core/presentation/asset_picker.dart';
 
@@ -17,9 +19,11 @@ class CollaborationWorkspace extends StatelessWidget {
     required this.results,
     required this.compensation,
     this.assets,
+    this.drafts,
   });
   final CollaborationRepository repository;
   final PrivateAssetRepository? assets;
+  final OperationDrafts? drafts;
   final bool brand;
   final Widget Function(String) results, compensation;
 
@@ -45,8 +49,19 @@ class CollaborationWorkspace extends StatelessWidget {
         Text('${record.approved} / ${record.required} piezas aprobadas'),
       ],
     ),
+    statuses: const [
+      'ACTIVE',
+      'UNDER_REVIEW',
+      'EXPIRED',
+      'COMPLETED',
+      'DISPUTED',
+      'CANCELLED',
+    ],
+    loadFiltered: (page, status) =>
+        repository.collaborations(page, status: status),
     embedded: true,
     actions: [
+      if (drafts != null) PendingCollaborationOperations(this),
       ActionButton(
         'Acuerdos',
         () => openPage(
@@ -54,6 +69,9 @@ class CollaborationWorkspace extends StatelessWidget {
           RemoteList<Agreement>(
             'Acuerdos',
             (page) => repository.agreements(page),
+            statuses: const ['PENDING', 'ACCEPTED', 'REJECTED', 'EXPIRED'],
+            loadFiltered: (page, status) =>
+                repository.agreements(page, status: status),
             (context, agreement) => Panel(
               agreement.terms.title,
               children: [Text(statusLabel(agreement.status))],
@@ -71,6 +89,16 @@ class CollaborationWorkspace extends StatelessWidget {
           RemoteList<CollaborationRecord>(
             'Historial',
             (page) => repository.collaborations(page, history: true),
+            statuses: const [
+              'ACTIVE',
+              'UNDER_REVIEW',
+              'EXPIRED',
+              'COMPLETED',
+              'DISPUTED',
+              'CANCELLED',
+            ],
+            loadFiltered: (page, status) =>
+                repository.collaborations(page, status: status, history: true),
             (context, record) => Panel(
               record.terms.title,
               children: [Text(statusLabel(record.status))],
@@ -97,10 +125,16 @@ class _AgreementScreenState extends State<AgreementScreen>
     with FormStateActions<AgreementScreen> {
   CollaborationRepository get repo => widget.workspace.repository;
   late Future<Agreement> value = repo.agreement(widget.id);
-  void reload() => setState(() => value = repo.agreement(widget.id));
+  void reload() => setState(() {
+    value = repo.agreement(widget.id);
+  });
   Future<void> decide(Agreement agreement, bool accept) => run(() async {
     final result = await repo.decideAgreement(agreement, accept);
-    if (mounted) setState(() => value = Future.value(result));
+    if (mounted) {
+      setState(() {
+        value = Future.value(result);
+      });
+    }
   });
   @override
   Widget build(BuildContext context) => Screen(
@@ -181,9 +215,9 @@ class CollaborationScreen extends StatefulWidget {
 class _CollaborationScreenState extends State<CollaborationScreen> {
   late Future<CollaborationRecord> value = widget.workspace.repository
       .collaboration(widget.id);
-  void reload() => setState(
-    () => value = widget.workspace.repository.collaboration(widget.id),
-  );
+  void reload() => setState(() {
+    value = widget.workspace.repository.collaboration(widget.id);
+  });
   @override
   Widget build(BuildContext context) {
     final workspace = widget.workspace;
@@ -233,6 +267,13 @@ class _CollaborationScreenState extends State<CollaborationScreen> {
                 RemoteList<DeliveryRecord>(
                   'Entregas',
                   (page) => workspace.repository.deliveries(record.id, page),
+                  statuses: const [
+                    'PENDING_VALIDATION',
+                    'APPROVED',
+                    'REJECTED',
+                  ],
+                  loadFiltered: (page, status) => workspace.repository
+                      .deliveries(record.id, page, status: status),
                   (context, delivery) => Panel(
                     'Pieza ${delivery.revision}',
                     children: [
@@ -255,6 +296,9 @@ class _CollaborationScreenState extends State<CollaborationScreen> {
                 RemoteList<IncidentRecord>(
                   'Incidencias',
                   (page) => workspace.repository.incidents(record.id, page),
+                  statuses: const ['OPEN', 'RESOLUTION_PROPOSED', 'RESOLVED'],
+                  loadFiltered: (page, status) => workspace.repository
+                      .incidents(record.id, page, status: status),
                   (context, incident) => Panel(
                     incident.description,
                     children: [Text(statusLabel(incident.status))],
@@ -274,7 +318,8 @@ class _CollaborationScreenState extends State<CollaborationScreen> {
                             const {
                               'category': 'Categoría (CONDITIONS, DELIVERABLE, COMPENSATION, OTHER)',
                               'description': 'Descripción',
-                              'evidence': 'Enlace HTTPS de evidencia',
+                              'evidence':
+                                  'Enlaces HTTPS de evidencia (uno por línea)',
                             },
                             (fields, requestId) async {
                               final actions = WorkspaceActions(
@@ -284,17 +329,20 @@ class _CollaborationScreenState extends State<CollaborationScreen> {
                                 fields['description']!,
                               );
                               final evidence = [
-                                if (fields['evidence']!.isNotEmpty)
-                                  ContentReference(url: fields['evidence']),
+                                for (final line
+                                    in fields['evidence']!
+                                        .split('\n')
+                                        .where(
+                                          (line) => line.trim().isNotEmpty,
+                                        ))
+                                  ContentReference(url: line.trim()),
                                 for (final id
                                     in fields['_assets']!
                                         .split(',')
                                         .where((id) => id.isNotEmpty))
                                   ContentReference(assetId: id),
                               ];
-                              for (final reference in evidence) {
-                                actions.validateReference(reference);
-                              }
+                              actions.validateEvidence(evidence);
                               await workspace.repository.openIncident(
                                 record.id,
                                 fields['category']!,
@@ -303,6 +351,8 @@ class _CollaborationScreenState extends State<CollaborationScreen> {
                                 requestId,
                               );
                             },
+                            drafts: workspace.drafts,
+                            operationKey: '${record.id}/incident',
                             assetRepository: workspace.assets,
                             assetPath:
                                 'collaborations/${record.id}/incident-assets',
@@ -379,28 +429,40 @@ OperationForm contentForm(
   DeliveryRecord? delivery,
 ) => OperationForm(
   delivery == null ? 'Presentar entrega' : 'Presentar corrección',
-  const {
+  {
+    'contentAsset': 'Contenido: enlace o archivo',
     'content': 'Enlace HTTPS del contenido',
-    'evidence': 'Enlace HTTPS de evidencia',
+    if (delivery?.content.evidence.any((ref) => ref.assetId != null) ?? false)
+      'previousEvidence': 'Archivos de evidencia de la versión anterior',
+    'evidence': 'Enlaces HTTPS de evidencia (uno por línea)',
     'notes': 'Notas',
   },
   (fields, requestId) async {
-    final content = DeliveryContent(
-      fields['content']!.isNotEmpty
-          ? ContentReference(url: fields['content'])
-          : ContentReference(assetId: fields['_assets']!.split(',').first),
-      [
-        for (final line
-            in fields['evidence']!
-                .split('\n')
-                .where((line) => line.trim().isNotEmpty))
-          ContentReference(url: line.trim()),
-        for (final id
-            in fields['_assets']!.split(',').where((id) => id.isNotEmpty))
-          ContentReference(assetId: id),
-      ],
-      fields['notes']!,
-    );
+    final selectedAsset = fields['contentAsset']!;
+    final uploaded = fields['_assets']!
+        .split(',')
+        .where((id) => id.isNotEmpty)
+        .toList();
+    if (selectedAsset.isNotEmpty &&
+        !uploaded.contains(selectedAsset) &&
+        selectedAsset != delivery?.content.content.assetId) {
+      throw const Failure('Selecciona un archivo de contenido disponible.');
+    }
+    final reference = selectedAsset.isEmpty
+        ? ContentReference(url: fields['content'])
+        : ContentReference(assetId: selectedAsset);
+    final content = DeliveryContent(reference, [
+      if (fields['previousEvidence'] == 'KEEP')
+        for (final old in delivery?.content.evidence ?? <ContentReference>[])
+          if (old.assetId != null && old.assetId != reference.assetId) old,
+      for (final line
+          in fields['evidence']!
+              .split('\n')
+              .where((line) => line.trim().isNotEmpty))
+        if (line.trim() != reference.url) ContentReference(url: line.trim()),
+      for (final id in uploaded)
+        if (id != reference.assetId) ContentReference(assetId: id),
+    ], fields['notes']!);
     WorkspaceActions(workspace.repository).validateContent(content);
     if (delivery == null) {
       await workspace.repository.submit(
@@ -413,11 +475,33 @@ OperationForm contentForm(
       await workspace.repository.revise(delivery, content, requestId);
     }
   },
+  drafts: workspace.drafts,
+  operationKey: delivery == null
+      ? '$collaboration/delivery/$obligation'
+      : '$collaboration/revision/${delivery.id}',
   assetRepository: workspace.assets,
   assetPath: 'collaborations/$collaboration/assets',
+  assetChoiceFields: const {'contentAsset'},
+  choices: {
+    'contentAsset': {
+      '': 'Enlace HTTPS',
+      ?delivery?.content.content.assetId: 'Archivo de la versión anterior',
+    },
+    'previousEvidence': const {
+      'KEEP': 'Mantener archivos anteriores',
+      'REMOVE': 'Quitar archivos anteriores',
+    },
+  },
   initial: {
+    'contentAsset': delivery?.content.content.assetId ?? '',
+    'previousEvidence': 'KEEP',
     'content': delivery?.content.content.url ?? '',
-    'evidence': delivery?.content.evidence.firstOrNull?.url ?? '',
+    'evidence':
+        delivery?.content.evidence
+            .where((r) => r.url != null)
+            .map((r) => r.url!)
+            .join('\n') ??
+        '',
     'notes': delivery?.content.notes ?? '',
   },
 );
@@ -434,8 +518,9 @@ class _DeliveryScreenState extends State<DeliveryScreen> {
   late Future<DeliveryRecord> value = widget.workspace.repository.delivery(
     widget.id,
   );
-  void reload() =>
-      setState(() => value = widget.workspace.repository.delivery(widget.id));
+  void reload() => setState(() {
+    value = widget.workspace.repository.delivery(widget.id);
+  });
   @override
   Widget build(BuildContext context) => Screen(
     'Detalle de entrega',
@@ -517,6 +602,9 @@ class _DeliveryScreenState extends State<DeliveryScreen> {
                         requestId,
                       );
                     },
+                    drafts: widget.workspace.drafts,
+                    operationKey:
+                        '${delivery.collaborationId}/review/${delivery.id}/${action.key}',
                   ),
                   reload,
                 ),
@@ -526,7 +614,11 @@ class _DeliveryScreenState extends State<DeliveryScreen> {
             'Historial de versiones',
             () => openPage(
               context,
-              DeliveryVersions(widget.workspace.repository, delivery),
+              DeliveryVersions(
+                widget.workspace.repository,
+                delivery,
+                assets: widget.workspace.assets,
+              ),
             ),
             secondary: true,
           ),
@@ -539,22 +631,28 @@ class _DeliveryScreenState extends State<DeliveryScreen> {
 }
 
 class DeliveryVersions extends StatefulWidget {
-  const DeliveryVersions(this.repository, this.delivery, {super.key});
+  const DeliveryVersions(
+    this.repository,
+    this.delivery, {
+    super.key,
+    this.assets,
+  });
   final CollaborationRepository repository;
   final DeliveryRecord delivery;
+  final PrivateAssetRepository? assets;
   @override
   State<DeliveryVersions> createState() => _DeliveryVersionsState();
 }
 
 class _DeliveryVersionsState extends State<DeliveryVersions> {
   int page = 0;
-  late Future<List<DeliveryRecord>> items = widget.repository.revisions(
+  late Future<PagedResult<DeliveryRecord>> items = widget.repository.revisions(
     widget.delivery,
     page,
   );
-  void reload() => setState(
-    () => items = widget.repository.revisions(widget.delivery, page),
-  );
+  void reload() => setState(() {
+    items = widget.repository.revisions(widget.delivery, page);
+  });
   @override
   Widget build(BuildContext context) => Screen(
     'Versiones',
@@ -562,12 +660,34 @@ class _DeliveryVersionsState extends State<DeliveryVersions> {
       AsyncContent(
         items,
         (values) => [
-          for (final value in values)
+          for (final value in values.items)
             Panel(
               'Versión ${value.revision}',
               children: [
                 Text(displayDate(value.submittedAt)),
-                SelectableText(value.content.content.url ?? 'Archivo'),
+                AssetReference(
+                  widget.assets,
+                  'collaboration-assets',
+                  url: value.content.content.url,
+                  id: value.content.content.assetId,
+                ),
+                for (final ref in value.content.evidence)
+                  AssetReference(
+                    widget.assets,
+                    'collaboration-assets',
+                    url: ref.url,
+                    id: ref.assetId,
+                  ),
+                Text(statusLabel(value.status)),
+                if (value.correctionDeadline != null)
+                  Text(
+                    'Plazo de corrección: ${displayDate(value.correctionDeadline)}',
+                  ),
+                if (value.late) const Text('Entrega fuera de plazo'),
+                for (final extension in value.extensions)
+                  Text(
+                    'Ampliación: ${displayDate(extension.previousDeadline)} → ${displayDate(extension.deadline)} · aceptada ${displayDate(extension.acceptedAt)}',
+                  ),
                 Text(value.content.notes),
                 if (value.observations != null) Text(value.observations!),
               ],
@@ -585,7 +705,7 @@ class _DeliveryVersionsState extends State<DeliveryVersions> {
                 child: const Text('Anterior'),
               ),
               OutlinedButton(
-                onPressed: values.length < 10
+                onPressed: !values.hasNext
                     ? null
                     : () {
                         page++;
@@ -614,8 +734,9 @@ class _IncidentScreenState extends State<IncidentScreen> {
   late Future<IncidentRecord> value = widget.workspace.repository.incident(
     widget.id,
   );
-  void reload() =>
-      setState(() => value = widget.workspace.repository.incident(widget.id));
+  void reload() => setState(() {
+    value = widget.workspace.repository.incident(widget.id);
+  });
   @override
   Widget build(BuildContext context) => Screen(
     'Incidencia',
@@ -675,6 +796,13 @@ class _IncidentScreenState extends State<IncidentScreen> {
                   children: [
                     Text(value.description),
                     Text(statusLabel(value.status)),
+                    for (final ref in value.evidence)
+                      AssetReference(
+                        widget.workspace.assets,
+                        'collaboration-assets',
+                        url: ref.url,
+                        id: ref.assetId,
+                      ),
                   ],
                 ),
               ),
@@ -693,17 +821,21 @@ class _IncidentScreenState extends State<IncidentScreen> {
                 decision.value,
                 () => editOperation(
                   context,
-                  OperationForm(decision.value, const {'reason': 'Motivo'}, (
-                    fields,
-                    requestId,
-                  ) async {
-                    await widget.workspace.repository.decideResolution(
-                      incident,
-                      decision.key,
-                      fields['reason']!,
-                      requestId,
-                    );
-                  }),
+                  OperationForm(
+                    decision.value,
+                    const {'reason': 'Motivo'},
+                    (fields, requestId) async {
+                      await widget.workspace.repository.decideResolution(
+                        incident,
+                        decision.key,
+                        fields['reason']!,
+                        requestId,
+                      );
+                    },
+                    drafts: widget.workspace.drafts,
+                    operationKey:
+                        '${incident.collaborationId}/decision/${incident.id}/${incident.resolution!.id}/${decision.key}',
+                  ),
                   reload,
                 ),
                 secondary: true,
@@ -711,6 +843,75 @@ class _IncidentScreenState extends State<IncidentScreen> {
           ActionButton('Actualizar', reload, secondary: true),
         ],
         retry: reload,
+      ),
+    ],
+  );
+}
+
+class PendingCollaborationOperations extends StatelessWidget {
+  const PendingCollaborationOperations(this.workspace, {super.key});
+  final CollaborationWorkspace workspace;
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: workspace.drafts!,
+    builder: (context, _) => Column(
+      children: [
+        for (final entry in workspace.drafts!.pending)
+          Panel(
+            entry.value.title,
+            children: [
+              const Notice(
+                'Operación sin confirmar. Puedes consultar el estado o recuperar el mismo envío.',
+              ),
+              ActionButton(
+                'Recuperar operación',
+                () => openPage(
+                  context,
+                  RecoverCollaborationOperation(entry.value),
+                ),
+              ),
+              ActionButton(
+                'Consultar colaboración',
+                () => openPage(
+                  context,
+                  CollaborationScreen(workspace, entry.key.split('/').first),
+                ),
+                secondary: true,
+              ),
+            ],
+          ),
+      ],
+    ),
+  );
+}
+
+class RecoverCollaborationOperation extends StatefulWidget {
+  const RecoverCollaborationOperation(this.operation, {super.key});
+  final OperationDraft operation;
+  @override
+  State<RecoverCollaborationOperation> createState() =>
+      _RecoverCollaborationOperationState();
+}
+
+class _RecoverCollaborationOperationState
+    extends State<RecoverCollaborationOperation>
+    with FormStateActions<RecoverCollaborationOperation> {
+  @override
+  Widget build(BuildContext context) => Screen(
+    widget.operation.title,
+    children: [
+      ...feedback,
+      const Notice(
+        'Se recuperará la misma operación con los datos y la versión originales.',
+      ),
+      ActionButton(
+        'Reintentar la misma operación',
+        busy
+            ? null
+            : () => run(() async {
+                await widget.operation.retry();
+                if (context.mounted) Navigator.pop(context);
+              }),
       ),
     ],
   );

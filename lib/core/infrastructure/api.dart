@@ -56,7 +56,12 @@ class Api {
         try {
           data = jsonDecode(utf8.decode(response.bodyBytes));
         } on FormatException {
-          if (success) throw const Failure('Respuesta inválida del servidor.');
+          if (success) {
+            throw Failure(
+              'Respuesta inválida del servidor.',
+              uncertain: method != 'GET',
+            );
+          }
         }
       }
       if (!success) {

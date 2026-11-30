@@ -114,8 +114,9 @@ class DeliveryRecord {
     this.content,
     this.actions,
     this.observations,
-    this.correctionDeadline,
-  );
+    this.correctionDeadline, {
+    this.extensions = const [],
+  });
   final String id, collaborationId, obligationId, status, submissionId;
   final int version, revision;
   final DateTime submittedAt;
@@ -124,6 +125,16 @@ class DeliveryRecord {
   final List<String> actions;
   final String? observations;
   final DateTime? correctionDeadline;
+  final List<CorrectionExtension> extensions;
+}
+
+class CorrectionExtension {
+  const CorrectionExtension(
+    this.previousDeadline,
+    this.deadline,
+    this.acceptedAt,
+  );
+  final DateTime previousDeadline, deadline, acceptedAt;
 }
 
 class ResolutionRecord {
@@ -179,10 +190,14 @@ abstract interface class CollaborationRepository {
   Future<PagedResult<HistoryEvent>> timeline(String id, int page);
   Future<PagedResult<DeliveryRecord>> deliveries(
     String collaboration,
+    int page, {
+    String? status,
+  });
+  Future<DeliveryRecord> delivery(String id);
+  Future<PagedResult<DeliveryRecord>> revisions(
+    DeliveryRecord delivery,
     int page,
   );
-  Future<DeliveryRecord> delivery(String id);
-  Future<List<DeliveryRecord>> revisions(DeliveryRecord delivery, int page);
   Future<DeliveryRecord> submit(
     String collaboration,
     String obligation,
@@ -201,7 +216,11 @@ abstract interface class CollaborationRepository {
     DateTime? deadline,
     String requestId,
   );
-  Future<PagedResult<IncidentRecord>> incidents(String collaboration, int page);
+  Future<PagedResult<IncidentRecord>> incidents(
+    String collaboration,
+    int page, {
+    String? status,
+  });
   Future<IncidentRecord> incident(String id);
   Future<PagedResult<ResolutionRecord>> resolutions(String incident, int page);
   Future<IncidentRecord> openIncident(
@@ -218,6 +237,7 @@ abstract interface class CollaborationRepository {
     String requestId, {
     DeliveryRecord? delivery,
     DateTime? deadline,
+    List<ContentReference> evidence = const [],
   });
   Future<IncidentRecord> decideResolution(
     IncidentRecord incident,
