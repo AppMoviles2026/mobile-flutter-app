@@ -1,6 +1,6 @@
 import '../domain/private_asset.dart';
 import 'asset_picker.dart';
-import 'operation_draft.dart';
+import '../application/operation_draft.dart';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -67,6 +67,7 @@ String statusLabel(String value) =>
       'RESOLVED': 'Resuelta',
       'PROPOSED': 'Propuesta',
       'VERIFIED': 'Verificada',
+      'TIKTOK_API': 'API TikTok',
       'INACTIVE': 'Inactivo',
       'NONE': 'Sin suscripción',
       'APPROVAL_PENDING': 'Pendiente de aprobación',
@@ -288,6 +289,7 @@ class _OperationFormState extends State<OperationForm>
       for (final entry in entries.entries)
         if (choices(entry.key) case final options?)
           DropdownButtonFormField<String>(
+            isExpanded: true,
             initialValue: options.containsKey(entry.value.text)
                 ? entry.value.text
                 : null,

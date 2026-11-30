@@ -35,7 +35,8 @@ enum SocialPlatform {
 }
 
 class SocialAccount {
-  const SocialAccount(this.platform, this.username, this.status);
+  const SocialAccount(this.platform, this.username, this.status, {this.id});
+  final String? id;
   final String platform, username, status;
 }
 

@@ -1,5 +1,5 @@
 import '../core/infrastructure/remote_assets.dart';
-import '../core/presentation/operation_draft.dart';
+import '../core/application/operation_draft.dart';
 import '../features/billing/presentation/sandbox_screen.dart';
 import '../features/billing/infrastructure/remote_billing.dart';
 import '../features/campaign/infrastructure/remote_applicants.dart';
@@ -9,6 +9,7 @@ import '../features/identity/application/manage_business_profile.dart';
 import '../features/identity/infrastructure/remote_business_profile.dart';
 import '../features/performance/infrastructure/remote_reports.dart';
 import '../features/performance/presentation/performance_screen.dart';
+import '../features/performance/application/performance_workspace.dart';
 import '../features/identity/domain/identity.dart';
 import 'dependencies.dart';
 
@@ -33,6 +34,19 @@ class ConnectedWorkspace {
         dependencies.session.session?.token == session.token &&
         dependencies.session.session?.expiresAt == session.expiresAt,
   );
+  late final performanceWorkspace = PerformanceWorkspace(
+    performance,
+    collaborations,
+    dependencies.identity,
+    applicants,
+    session.token,
+    brand: session.account.isBrand,
+    isActive: () =>
+        dependencies.session.generation == _sessionGeneration &&
+        dependencies.session.session?.token == session.token &&
+        dependencies.session.session?.expiresAt == session.expiresAt,
+    assets: assets,
+  );
   RemoteAssets get assets => RemoteAssets(dependencies.api, session.token);
   final int _sessionGeneration;
   final Dependencies dependencies;
@@ -48,12 +62,7 @@ class ConnectedWorkspace {
     drafts: collaborationDrafts,
     assets: assets,
     brand: session.account.isBrand,
-    results: (id) => PerformanceScreen(
-      performance,
-      id,
-      session.account.isBrand,
-      assets: assets,
-    ),
+    results: (id) => PerformanceScreen(performanceWorkspace, id),
     compensation: (id) => CompensationScreen(
       dependencies.billingCommands(session),
       id,

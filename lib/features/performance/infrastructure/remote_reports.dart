@@ -34,6 +34,7 @@ class RemotePerformance implements PerformanceRepository {
       date(period, 'start'),
       date(period, 'end'),
       counts(row['metrics'] as Json),
+      submissionId: row['submissionId'] as String?,
     );
   }
 
@@ -56,6 +57,9 @@ class RemotePerformance implements PerformanceRepository {
       row['version'] as int,
       row['demonstration'] == true,
       row['observations'] as String?,
+      source: row['sourceType'] as String? ?? 'MANUAL',
+      submittedAt: DateTime.tryParse(row['submittedAt'] as String? ?? ''),
+      reviewedAt: DateTime.tryParse(row['reviewedAt'] as String? ?? ''),
     );
   }
 
@@ -73,6 +77,8 @@ class RemotePerformance implements PerformanceRepository {
     row['version'] as int,
     row['demonstration'] == true,
     interactions,
+    collaborationId: row['collaborationId'] as String?,
+    createdAt: DateTime.tryParse(row['createdAt'] as String? ?? ''),
   );
   Map<String, String> _paging(int index) => {'page': '$index', 'size': '10'};
   @override
@@ -98,25 +104,45 @@ class RemotePerformance implements PerformanceRepository {
           observation['snapshot'] == null
               ? null
               : snapshot(observation['snapshot'] as Json),
+          publicationId: publication['id'] as String?,
+          bindings: (observation['bindings'] as List)
+              .cast<Json>()
+              .map(
+                (b) => PublicationBinding(
+                  b['submissionId'] as String,
+                  b['publicationUrl'] as String,
+                ),
+              )
+              .toList(),
+          appliesToCurrentContent:
+              observation['appliesToCurrentContent'] == true,
+          lastRefresh: observation['lastRefresh'] == null
+              ? null
+              : refreshRecord(observation['lastRefresh'] as Json),
         );
       }),
+      availablePublications: row['availablePublications'] as int? ?? 0,
     );
   }
 
+  static MetricsRefresh refreshRecord(Json row) =>
+      MetricsRefresh(row['status'] as String, date(row, 'checkedAt'));
+
   @override
-  Future<void> refresh(
+  Future<MetricsRefresh> refresh(
     String collaboration,
     String social,
     String submission,
     String post,
     String requestId,
   ) async {
-    await _post('collaborations/$collaboration/metrics/refresh', {
+    final row = await _post('collaborations/$collaboration/metrics/refresh', {
       'requestId': requestId,
       'socialId': social,
       'submissionId': submission,
       'postId': post,
     });
+    return refreshRecord(row['refresh'] as Json);
   }
 
   @override
@@ -203,6 +229,13 @@ class RemotePerformance implements PerformanceRepository {
         if (end != null) 'end': iso(end),
       },
     );
+    if (row['collaborationId'] != collaboration ||
+        row['periodEndBoundary'] != 'EXCLUSIVE' ||
+        row['isEstimate'] != true) {
+      throw const Failure(
+        'El reporte de atribución no tiene un periodo o procedencia válidos.',
+      );
+    }
     final period = row['period'] as Json;
     return AttributionReport(
       row['availability'] as String,
@@ -218,6 +251,10 @@ class RemotePerformance implements PerformanceRepository {
           interactions: counts(item['interactions'] as Json),
         ),
       ),
+      sources: (row['sources'] as Json? ?? {}).map(
+        (key, value) => MapEntry(key, value as String),
+      ),
+      periodEndBoundary: row['periodEndBoundary'] as String? ?? 'EXCLUSIVE',
     );
   }
 
@@ -283,15 +320,28 @@ class RemotePerformance implements PerformanceRepository {
   @override
   Future<PagedResult<AttributionInteraction>> interactions(
     String mechanism,
-    int index,
-  ) async => page(
-    await _get('attribution/$mechanism/interactions', query: _paging(index)),
+    int index, {
+    DateTime? start,
+    DateTime? end,
+  }) async => page(
+    await _get(
+      'attribution/$mechanism/interactions',
+      query: {
+        ..._paging(index),
+        if (start != null) 'start': iso(start),
+        if (end != null) 'end': iso(end),
+      },
+    ),
     (row) => AttributionInteraction(
       row['type'] as String,
       row['source'] as String,
       date(row, 'occurredAt'),
       row['includedInTotals'] == true,
       row['demonstration'] == true,
+      id: row['id'] as String?,
+      evidenceId: row['evidenceId'] as String?,
+      evidenceStatus: row['evidenceStatus'] as String?,
+      recordedAt: DateTime.tryParse(row['recordedAt'] as String? ?? ''),
     ),
   );
 }

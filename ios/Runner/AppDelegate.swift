@@ -20,8 +20,34 @@ import UIKit
         guard call.method == "save" else { result(FlutterMethodNotImplemented); return }
         self?.fileExporter.save(call.arguments, result: result)
       }
+      let sharing = FlutterMethodChannel(name: "collabpro/sharing", binaryMessenger: registrar.messenger())
+      sharing.setMethodCallHandler { [weak self] call, result in
+        guard call.method == "share" else { result(FlutterMethodNotImplemented); return }
+        self?.shareText(call.arguments, result: result)
+      }
+
     }
   }
+  private func shareText(_ arguments: Any?, result: @escaping FlutterResult) {
+    guard let args = arguments as? [String: Any], let text = args["text"] as? String,
+          !text.isEmpty, text.count <= 2048 else {
+      result(FlutterError(code: "INVALID_TEXT", message: "El enlace o código no es válido.", details: nil)); return
+    }
+    let root = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+      .flatMap { $0.windows }.first { $0.isKeyWindow }?.rootViewController
+    guard var presenter = root else {
+      result(FlutterError(code: "SHARE_UNAVAILABLE", message: "No se pudo abrir el menú para compartir.", details: nil)); return
+    }
+    while let next = presenter.presentedViewController { presenter = next }
+    let sheet = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+    if let popover = sheet.popoverPresentationController {
+      popover.sourceView = presenter.view
+      popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
+    }
+    presenter.present(sheet, animated: true)
+    result(nil)
+  }
+
 }
 
 private final class PrivateFileExporter: NSObject, UIDocumentPickerDelegate {

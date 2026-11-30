@@ -1,97 +1,199 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../../../core/presentation/ui.dart';
 import '../../../core/domain/failure.dart';
-import '../../../core/domain/private_asset.dart';
 import '../../../core/presentation/asset_picker.dart';
+import '../../../core/presentation/ui.dart';
 import '../../../core/presentation/workspace_ui.dart';
-
-import '../../collaboration/domain/workspace.dart' show ContentReference;
 import '../application/performance_inputs.dart';
+import '../application/performance_workspace.dart';
 import '../domain/reports.dart';
+import 'performance_editors.dart';
+import 'performance_links.dart';
 
+const metricLabels = {
+  'REACH': 'Alcance',
+  'IMPRESSIONS': 'Impresiones',
+  'VIEWS': 'Visualizaciones',
+  'LIKES': 'Me gusta',
+  'COMMENTS': 'Comentarios',
+  'SHARES': 'Compartidos',
+  'ENGAGEMENT': 'Interacciones',
+  'CONVERSIONS': 'Conversiones declaradas',
+  'CLICKS': 'Clics',
+  'INQUIRIES': 'Consultas',
+  'CODEREDEMPTIONS': 'Canjes de código',
+};
 List<Widget> metricRows(Map<String, int> metrics) => [
   for (final entry in metrics.entries)
     Text(
-      '${const {'reach': 'Alcance', 'impressions': 'Impresiones', 'views': 'Visualizaciones', 'likes': 'Me gusta', 'comments': 'Comentarios', 'shares': 'Compartidos', 'clicks': 'Clics', 'inquiries': 'Consultas', 'codeRedemptions': 'Canjes de código'}[entry.key.toLowerCase()] ?? entry.key} · ${entry.value}',
+      '${metricLabels[entry.key.toUpperCase()] ?? entry.key} · ${entry.value}',
     ),
 ];
+List<Widget> snapshotFacts(MetricsSnapshot snapshot) => [
+  Text('Fuente · ${statusLabel(snapshot.source)} · ${snapshot.provider}'),
+  Text(
+    'Periodo · ${displayDate(snapshot.start)} — ${displayDate(snapshot.end)}',
+  ),
+  Text('Ventana · ${statusLabel(snapshot.periodKind)}'),
+  Text('Capturada ${displayDate(snapshot.capturedAt)}'),
+  ...metricRows(snapshot.metrics),
+];
+
+class PerformanceAccess extends StatefulWidget {
+  const PerformanceAccess(
+    this.workspace,
+    this.collaboration,
+    this.builder, {
+    super.key,
+  });
+  final PerformanceWorkspace workspace;
+  final String collaboration;
+  final Widget Function(bool) builder;
+  @override
+  State<PerformanceAccess> createState() => _PerformanceAccessState();
+}
+
+class _PerformanceAccessState extends State<PerformanceAccess> {
+  late Future<bool> access = load();
+  Future<bool> load() async =>
+      (await widget.workspace.access(widget.collaboration)).status !=
+      'CANCELLED';
+  @override
+  Widget build(BuildContext context) => FutureBuilder<bool>(
+    future: access,
+    builder: (context, state) {
+      if (state.connectionState != ConnectionState.done) {
+        return const Screen(
+          'Resultados',
+          children: [LinearProgressIndicator()],
+        );
+      }
+      if (state.hasError) {
+        return Screen(
+          'Resultados',
+          children: [
+            Notice(
+              errorText(state.error!),
+              error: true,
+              retry: () => setState(() {
+                access = load();
+              }),
+            ),
+          ],
+        );
+      }
+      return widget.builder(state.data!);
+    },
+  );
+}
+
+class PendingPerformancePanel extends StatefulWidget {
+  const PendingPerformancePanel(this.workspace, this.reload, {super.key});
+  final PerformanceWorkspace workspace;
+  final VoidCallback reload;
+  @override
+  State<PendingPerformancePanel> createState() =>
+      _PendingPerformancePanelState();
+}
+
+class _PendingPerformancePanelState extends State<PendingPerformancePanel>
+    with FormStateActions<PendingPerformancePanel> {
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.workspace.drafts,
+    builder: (context, _) => Column(
+      children: [
+        for (final entry in widget.workspace.drafts.pending)
+          Panel(
+            entry.value.title,
+            children: [
+              const Notice(
+                'Operación sin confirmar. Se conserva el mismo envío para recuperarlo.',
+              ),
+              ...feedback,
+              ActionButton(
+                'Recuperar operación de resultados',
+                busy || entry.value.running != null
+                    ? null
+                    : () => run(() async {
+                        try {
+                          await entry.value.retry();
+                        } finally {
+                          if (mounted) widget.reload();
+                        }
+                      }),
+              ),
+            ],
+          ),
+      ],
+    ),
+  );
+}
 
 class PerformanceScreen extends StatefulWidget {
-  const PerformanceScreen(
-    this.repository,
-    this.collaboration,
-    this.brand, {
-    super.key,
-    this.assets,
-  });
-  final PerformanceRepository repository;
-  final PrivateAssetRepository? assets;
+  const PerformanceScreen(this.workspace, this.collaboration, {super.key});
+  final PerformanceWorkspace workspace;
   final String collaboration;
-  final bool brand;
   @override
   State<PerformanceScreen> createState() => _PerformanceScreenState();
 }
 
 class _PerformanceScreenState extends State<PerformanceScreen> {
   int page = 0;
-  late Future<MetricsReport> report = widget.repository.metrics(
-    widget.collaboration,
-    page,
-  );
-  void reload() => setState(
-    () => report = widget.repository.metrics(widget.collaboration, page),
-  );
+  late Future<(bool, MetricsReport)> report = load();
+  Future<(bool, MetricsReport)> load() async {
+    final record = await widget.workspace.access(widget.collaboration);
+    final data = await widget.workspace.repository.metrics(
+      widget.collaboration,
+      page,
+    );
+    return (record.status != 'CANCELLED', data);
+  }
+
+  void reload() => setState(() {
+    report = load();
+  });
   @override
   Widget build(BuildContext context) => Screen(
     'Resultados',
     children: [
-      AsyncContent(
-        report,
-        (value) => [
+      PendingPerformancePanel(widget.workspace, reload),
+      AsyncContent(report, (data) {
+        final writable = data.$1, value = data.$2;
+        return [
+          if (!writable)
+            const Notice(
+              'Solo consulta. Esta colaboración no permite operaciones de escritura.',
+            ),
           Panel(
             'Métricas automáticas',
             children: [
               Text(statusLabel(value.availability)),
+              Text('${value.availablePublications} publicaciones con datos'),
               Text('${value.evidenceCount} evidencias manuales'),
             ],
           ),
           for (final publication in value.publications.items)
             Panel(
-              publication.platform,
+              '${publication.platform} · ${publication.postId}',
               children: [
                 Text(statusLabel(publication.availability)),
-                if (publication.snapshot case final snapshot?) ...[
+                if (!publication.appliesToCurrentContent)
+                  const Notice(
+                    'Estos datos corresponden a una versión anterior del contenido.',
+                  ),
+                if (publication.lastRefresh case final refresh?)
                   Text(
-                    '${snapshot.provider} · ${statusLabel(snapshot.source)}',
+                    'Última consulta · ${statusLabel(refresh.status)} · ${displayDate(refresh.checkedAt)}',
                   ),
-                  Text(
-                    '${displayDate(snapshot.start)} — ${displayDate(snapshot.end)}',
+                for (final binding in publication.bindings)
+                  AssetReference(
+                    widget.workspace.assets,
+                    'performance-assets',
+                    url: binding.url,
                   ),
-                  Text('Capturada ${displayDate(snapshot.capturedAt)}'),
-                  ...metricRows(snapshot.metrics),
-                ],
-                for (final submission in publication.submissions)
-                  ActionButton(
-                    'Actualizar estadísticas',
-                    () => editOperation(
-                      context,
-                      OperationForm('Actualizar estadísticas', const {}, (
-                        _,
-                        request,
-                      ) async {
-                        await widget.repository.refresh(
-                          widget.collaboration,
-                          publication.socialId,
-                          submission,
-                          publication.postId,
-                          request,
-                        );
-                      }),
-                      reload,
-                    ),
-                    secondary: true,
-                  ),
+                if (publication.snapshot case final snapshot?)
+                  ...snapshotFacts(snapshot),
               ],
             ),
           Wrap(
@@ -117,19 +219,22 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
               ),
             ],
           ),
-        ],
-        retry: reload,
-      ),
+          if (writable)
+            ActionButton(
+              'Consultar métricas de TikTok',
+              () => editOperation(
+                context,
+                MetricsEditor(widget.workspace, widget.collaboration),
+                reload,
+              ),
+            ),
+        ];
+      }, retry: reload),
       ActionButton(
         'Evidencia manual',
         () => openPage(
           context,
-          EvidenceList(
-            widget.repository,
-            widget.collaboration,
-            widget.brand,
-            assets: widget.assets,
-          ),
+          EvidenceList(widget.workspace, widget.collaboration),
         ),
         secondary: true,
       ),
@@ -137,11 +242,7 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
         'Atribución',
         () => openPage(
           context,
-          AttributionScreen(
-            widget.repository,
-            widget.collaboration,
-            widget.brand,
-          ),
+          AttributionScreen(widget.workspace, widget.collaboration),
         ),
         secondary: true,
       ),
@@ -151,18 +252,12 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
           context,
           RemoteList<MetricsSnapshot>(
             'Capturas',
-            (page) => widget.repository.snapshots(widget.collaboration, page),
-            (context, snapshot) => Panel(
-              snapshot.provider,
-              children: [
-                Text(statusLabel(snapshot.source)),
-                Text(displayDate(snapshot.capturedAt)),
-                Text(
-                  '${displayDate(snapshot.start)} — ${displayDate(snapshot.end)}',
-                ),
-                ...metricRows(snapshot.metrics),
-              ],
+            (page) => widget.workspace.repository.snapshots(
+              widget.collaboration,
+              page,
             ),
+            (_, snapshot) =>
+                Panel('Captura de métricas', children: snapshotFacts(snapshot)),
           ),
         ),
         secondary: true,
@@ -172,154 +267,130 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
   );
 }
 
-class EvidenceList extends StatelessWidget {
-  const EvidenceList(
-    this.repository,
-    this.collaboration,
-    this.brand, {
-    super.key,
-    this.assets,
-  });
-  final PerformanceRepository repository;
-  final PrivateAssetRepository? assets;
+class EvidenceList extends StatefulWidget {
+  const EvidenceList(this.workspace, this.collaboration, {super.key});
+  final PerformanceWorkspace workspace;
   final String collaboration;
-  final bool brand;
   @override
-  Widget build(BuildContext context) => RemoteList<PerformanceEvidence>(
-    'Evidencia manual',
-    (page) => repository.evidence(collaboration, page),
-    (context, evidence) => Panel(
-      evidence.description,
-      children: [
-        Text(statusLabel(evidence.status)),
-        if (evidence.demonstration) const Text('Demostración'),
-      ],
-      onTap: () => openPage(
-        context,
-        EvidenceScreen(repository, evidence.id, brand, assets: assets),
+  State<EvidenceList> createState() => _EvidenceListState();
+}
+
+class _EvidenceListState extends State<EvidenceList> {
+  int revision = 0;
+  void reload() => setState(() {
+    revision++;
+  });
+  @override
+  Widget build(BuildContext context) => PerformanceAccess(
+    widget.workspace,
+    widget.collaboration,
+    (writable) => RemoteList<PerformanceEvidence>(
+      'Evidencia manual',
+      (page) =>
+          widget.workspace.repository.evidence(widget.collaboration, page),
+      (context, evidence) => Panel(
+        evidence.description,
+        children: [
+          Text(statusLabel(evidence.status)),
+          Text('Fuente · ${statusLabel(evidence.source)}'),
+          if (evidence.demonstration) const Text('Demostración'),
+        ],
+        onTap: () => editOperation(
+          context,
+          EvidenceScreen(widget.workspace, widget.collaboration, evidence.id),
+          reload,
+        ),
       ),
-    ),
-    actions: [
-      if (!brand)
-        ActionButton(
-          'Registrar evidencia',
-          () => openPage(
-            context,
-            OperationForm(
-              'Registrar evidencia',
-              const {
-                'submission': 'ID de la entrega (opcional)',
-                'description': 'Descripción',
-                'reference': 'Enlace HTTPS de evidencia',
-                'metrics': 'Métricas (una por línea, nombre=valor)',
-                'observed': 'Fecha observada (AAAA-MM-DD HH:mm)',
-                'start': 'Inicio del periodo',
-                'end': 'Fin del periodo',
-              },
-              (fields, request) async {
-                final start = inputDate(fields['start']!);
-                final end = inputDate(fields['end']!);
-                PerformanceInputs.period(
-                  start,
-                  end,
-                  latest: inputDate(fields['observed']!),
-                );
-                final references = [
-                  if (fields['reference']!.isNotEmpty)
-                    ContentReference(url: fields['reference']),
-                  for (final id
-                      in fields['_assets']!
-                          .split(',')
-                          .where((id) => id.isNotEmpty))
-                    ContentReference(assetId: id),
-                ];
-                for (final reference in references.where(
-                  (reference) => reference.url != null,
-                )) {
-                  final uri = Uri.tryParse(reference.url!);
-                  if (uri == null ||
-                      uri.scheme != 'https' ||
-                      uri.host.isEmpty ||
-                      uri.userInfo.isNotEmpty) {
-                    throw const Failure('Ingresa un enlace HTTPS válido.');
-                  }
-                }
-                if (references.isEmpty) {
-                  throw const Failure(
-                    'Agrega un enlace o un archivo de evidencia.',
-                  );
-                }
-                await repository.registerEvidence(
-                  collaboration,
-                  fields['submission']!.isEmpty ? null : fields['submission'],
-                  fields['description']!,
-                  references,
-                  PerformanceInputs.metrics(fields['metrics']!),
-                  inputDate(fields['observed']!),
-                  start,
-                  end,
-                  request,
-                );
-              },
-              assetRepository: assets,
-              assetPath: 'collaborations/$collaboration/evidence-assets',
+      key: ValueKey(revision),
+      statuses: const ['UNVERIFIED', 'VERIFIED', 'REJECTED'],
+      loadFiltered: (page, status) => widget.workspace.repository.evidence(
+        widget.collaboration,
+        page,
+        status: status,
+      ),
+      actions: [
+        PendingPerformancePanel(widget.workspace, reload),
+        if (!writable) const Notice('Solo consulta.'),
+        if (writable && !widget.workspace.brand)
+          ActionButton(
+            'Registrar evidencia',
+            () => editOperation(
+              context,
+              EvidenceEditor(widget.workspace, widget.collaboration),
+              reload,
             ),
           ),
-        ),
-    ],
+      ],
+    ),
   );
 }
 
 class EvidenceScreen extends StatefulWidget {
   const EvidenceScreen(
-    this.repository,
-    this.id,
-    this.brand, {
+    this.workspace,
+    this.collaboration,
+    this.id, {
     super.key,
-    this.assets,
   });
-  final PrivateAssetRepository? assets;
-  final PerformanceRepository repository;
-  final String id;
-  final bool brand;
+  final PerformanceWorkspace workspace;
+  final String collaboration, id;
   @override
   State<EvidenceScreen> createState() => _EvidenceScreenState();
 }
 
 class _EvidenceScreenState extends State<EvidenceScreen> {
-  late Future<PerformanceEvidence> value = widget.repository.evidenceDetail(
-    widget.id,
-  );
-  void reload() =>
-      setState(() => value = widget.repository.evidenceDetail(widget.id));
+  late Future<(bool, PerformanceEvidence)> value = load();
+  Future<(bool, PerformanceEvidence)> load() async {
+    final record = await widget.workspace.access(widget.collaboration);
+    final evidence = await widget.workspace.repository.evidenceDetail(
+      widget.id,
+    );
+    if (evidence.collaboration != widget.collaboration) {
+      throw const Failure('La evidencia no corresponde a esta colaboración.');
+    }
+    return (record.status != 'CANCELLED', evidence);
+  }
+
+  void reload() => setState(() {
+    value = load();
+  });
   @override
   Widget build(BuildContext context) => Screen(
     'Detalle de evidencia',
     children: [
-      AsyncContent(
-        value,
-        (evidence) => [
+      PendingPerformancePanel(widget.workspace, reload),
+      AsyncContent(value, (data) {
+        final writable = data.$1, evidence = data.$2;
+        return [
           Panel(
             evidence.description,
             children: [
               Text(statusLabel(evidence.status)),
+              Text('Fuente · ${statusLabel(evidence.source)}'),
               if (evidence.demonstration) const Text('Demostración'),
               Text('Observada ${displayDate(evidence.observedAt)}'),
               Text(
                 '${displayDate(evidence.start)} — ${displayDate(evidence.end)}',
               ),
+              if (evidence.submittedAt != null)
+                Text('Registrada ${displayDate(evidence.submittedAt)}'),
+              if (evidence.reviewedAt != null)
+                Text('Revisada ${displayDate(evidence.reviewedAt)}'),
               ...metricRows(evidence.metrics),
-              for (final reference in evidence.references)
+              for (final ref in evidence.references)
                 AssetReference(
-                  widget.assets,
+                  widget.workspace.assets,
                   'performance-assets',
-                  url: reference.url,
-                  id: reference.assetId,
+                  url: ref.url,
+                  id: ref.assetId,
                 ),
               if (evidence.observations != null) Text(evidence.observations!),
             ],
           ),
-          if (widget.brand && evidence.status == 'UNVERIFIED')
+          if (!writable) const Notice('Solo consulta.'),
+          if (widget.workspace.brand &&
+              writable &&
+              evidence.status == 'UNVERIFIED')
             for (final verified in [true, false])
               ActionButton(
                 verified ? 'Verificar evidencia' : 'Rechazar evidencia',
@@ -329,57 +400,96 @@ class _EvidenceScreenState extends State<EvidenceScreen> {
                     verified ? 'Verificar evidencia' : 'Rechazar evidencia',
                     const {'observations': 'Observaciones'},
                     (fields, request) async {
-                      await widget.repository.reviewEvidence(
-                        evidence,
-                        verified,
-                        fields['observations']!,
+                      final notes = fields['observations']!;
+                      if (notes.length > 2000 || (!verified && notes.isEmpty)) {
+                        throw const Failure(
+                          'Escribe observaciones de hasta 2000 caracteres; son obligatorias al rechazar.',
+                        );
+                      }
+                      await widget.workspace.write(
+                        widget.collaboration,
                         request,
+                        () async {
+                          await widget.workspace.repository.reviewEvidence(
+                            evidence,
+                            verified,
+                            notes,
+                            request,
+                          );
+                        },
+                        asBrand: true,
                       );
                     },
+                    drafts: widget.workspace.drafts,
+                    operationKey:
+                        '${widget.collaboration}/review/${evidence.id}/$verified',
                   ),
                   reload,
                 ),
                 secondary: !verified,
               ),
-          ActionButton('Actualizar', reload, secondary: true),
-        ],
-        retry: reload,
-      ),
+        ];
+      }, retry: reload),
+      ActionButton('Actualizar', reload, secondary: true),
     ],
   );
 }
 
 class AttributionScreen extends StatefulWidget {
-  const AttributionScreen(
-    this.repository,
-    this.collaboration,
-    this.brand, {
-    super.key,
-  });
-  final PerformanceRepository repository;
+  const AttributionScreen(this.workspace, this.collaboration, {super.key});
+  final PerformanceWorkspace workspace;
   final String collaboration;
-  final bool brand;
   @override
   State<AttributionScreen> createState() => _AttributionScreenState();
 }
 
-class _AttributionScreenState extends State<AttributionScreen> {
+class _AttributionScreenState extends State<AttributionScreen>
+    with FormStateActions<AttributionScreen> {
   final start = TextEditingController(), end = TextEditingController();
   DateTime? from, to;
-  String? error;
   int page = 0;
-  late Future<AttributionReport> value = widget.repository.attribution(
-    widget.collaboration,
-    page,
-  );
-  void reload() => setState(
-    () => value = widget.repository.attribution(
+  late Future<(bool, AttributionReport)> value = load();
+  Future<(bool, AttributionReport)> load() async {
+    final record = await widget.workspace.access(widget.collaboration);
+    final report = await widget.workspace.repository.attribution(
       widget.collaboration,
       page,
       start: from,
       end: to,
-    ),
-  );
+    );
+    return (
+      record.status != 'CANCELLED' &&
+          report.availability != 'COLLABORATION_CANCELLED',
+      report,
+    );
+  }
+
+  void reload() => setState(() {
+    value = load();
+  });
+  void filter() {
+    try {
+      final a = start.text.trim(), b = end.text.trim();
+      if (a.isEmpty != b.isEmpty) {
+        throw const Failure('Completa ambas fechas o deja ambas vacías.');
+      }
+      final nextFrom = a.isEmpty ? null : inputDate(a),
+          nextTo = b.isEmpty ? null : inputDate(b);
+      if (nextFrom != null && nextTo != null) {
+        PerformanceInputs.period(nextFrom, nextTo);
+      }
+      from = nextFrom;
+      to = nextTo;
+      page = 0;
+      error = null;
+      reload();
+    } on Object catch (failure) {
+      setState(() {
+        error = errorText(failure);
+      });
+    }
+  }
+
   @override
   void dispose() {
     start.dispose();
@@ -391,72 +501,114 @@ class _AttributionScreenState extends State<AttributionScreen> {
   Widget build(BuildContext context) => Screen(
     'Atribución',
     children: [
-      Entry('Inicio del periodo (opcional)', start),
-      Entry('Fin del periodo (opcional)', end),
-      if (error != null) Notice(error!, error: true),
-      ActionButton('Aplicar periodo', () {
-        try {
-          from = start.text.trim().isEmpty ? null : inputDate(start.text);
-          to = end.text.trim().isEmpty ? null : inputDate(end.text);
-          if (from != null && to != null) PerformanceInputs.period(from!, to!);
-          error = null;
-          page = 0;
-          reload();
-        } on Object catch (failure) {
-          setState(() => error = errorText(failure));
-        }
+      PendingPerformancePanel(widget.workspace, reload),
+      ...feedback,
+      Entry('Desde, inclusive (AAAA-MM-DD HH:mm)', start),
+      Entry('Hasta, exclusivo (AAAA-MM-DD HH:mm)', end),
+      ActionButton('Aplicar periodo', filter, secondary: true),
+      ActionButton('Usar periodo completo', () {
+        start.clear();
+        end.clear();
+        filter();
       }, secondary: true),
-      AsyncContent(
-        value,
-        (report) => [
+      AsyncContent(value, (data) {
+        final writable = data.$1, report = data.$2;
+        return [
+          if (!writable) const Notice('Solo consulta.'),
           Panel(
             'Resultados estimados',
             children: [
+              Text(statusLabel(report.availability)),
               Text(report.warning),
-              Text('${displayDate(report.start)} — ${displayDate(report.end)}'),
+              Text(
+                '${displayDate(report.start)} — ${displayDate(report.end)} · fin exclusivo',
+              ),
               ...metricRows(report.totals),
+              for (final source in report.sources.entries)
+                Text(
+                  'Fuente de ${statusLabel(source.key)} · ${statusLabel(source.value)}',
+                ),
             ],
           ),
-          if (report.demoTotals.values.any((value) => value > 0))
-            Panel(
-              'Datos de demostración',
-              children: metricRows(report.demoTotals),
-            ),
+          Panel(
+            'Datos de demostración',
+            children: metricRows(report.demoTotals),
+          ),
           for (final mechanism in report.mechanisms.items)
             Panel(
               mechanism.label,
               children: [
+                Text(statusLabel(mechanism.kind)),
                 Text(statusLabel(mechanism.status)),
                 Text(statusLabel(mechanism.availability)),
                 if (mechanism.demonstration) const Text('Demostración'),
                 if (mechanism.url != null) SelectableText(mechanism.url!),
                 if (mechanism.code != null) SelectableText(mechanism.code!),
                 ...metricRows(mechanism.counts),
-                if (widget.brand) ...[
+                if (mechanism.available) ...[
+                  if (PerformanceInputs.tracking(mechanism.url) != null ||
+                      mechanism.code != null)
+                    ActionButton(
+                      nativeSharing ? 'Compartir' : 'Copiar',
+                      busy
+                          ? null
+                          : () => run(
+                              () => sharePerformance(
+                                PerformanceInputs.tracking(mechanism.url)
+                                        ?.toString() ??
+                                    mechanism.code!,
+                              ),
+                            ),
+                      secondary: true,
+                    ),
+                  if (PerformanceInputs.tracking(mechanism.url) != null)
+                    ActionButton(
+                      'Abrir enlace público',
+                      busy
+                          ? null
+                          : () => run(() => openTrackingLink(mechanism.url!)),
+                      secondary: true,
+                    ),
+                ],
+                if (widget.workspace.brand &&
+                    writable &&
+                    mechanism.availability != 'COLLABORATION_CANCELLED')
                   ActionButton(
                     mechanism.status == 'ACTIVE' ? 'Desactivar' : 'Activar',
                     () => editOperation(
                       context,
-                      OperationForm('Cambiar estado', const {}, (
-                        _,
-                        request,
-                      ) async {
-                        await widget.repository.changeMechanism(
-                          mechanism,
-                          mechanism.status != 'ACTIVE',
-                          request,
-                        );
-                      }),
+                      OperationForm(
+                        'Cambiar estado',
+                        const {},
+                        (_, request) async {
+                          await widget.workspace.write(
+                            widget.collaboration,
+                            request,
+                            () async {
+                              await widget.workspace.repository.changeMechanism(
+                                mechanism,
+                                mechanism.status != 'ACTIVE',
+                                request,
+                              );
+                            },
+                            asBrand: true,
+                          );
+                        },
+                        drafts: widget.workspace.drafts,
+                        operationKey:
+                            '${widget.collaboration}/status/${mechanism.id}',
+                      ),
                       reload,
                     ),
                     secondary: true,
                   ),
+                if (widget.workspace.brand && writable && mechanism.available)
                   ActionButton(
                     'Registrar interacción',
                     () => editOperation(
                       context,
                       InteractionForm(
-                        widget.repository,
+                        widget.workspace,
                         widget.collaboration,
                         mechanism,
                       ),
@@ -464,28 +616,55 @@ class _AttributionScreenState extends State<AttributionScreen> {
                     ),
                     secondary: true,
                   ),
-                ],
                 ActionButton(
                   'Ver interacciones',
                   () => openPage(
                     context,
                     RemoteList<AttributionInteraction>(
                       'Interacciones',
-                      (page) =>
-                          widget.repository.interactions(mechanism.id, page),
+                      (page) => widget.workspace.repository.interactions(
+                        mechanism.id,
+                        page,
+                        start: report.start,
+                        end: report.end,
+                      ),
                       (context, event) => Panel(
                         statusLabel(event.type),
                         children: [
-                          Text(displayDate(event.time)),
-                          Text(statusLabel(event.source)),
+                          Text('Ocurrió ${displayDate(event.time)}'),
+                          if (event.recordedAt != null)
+                            Text('Registrada ${displayDate(event.recordedAt)}'),
+                          Text('Fuente · ${statusLabel(event.source)}'),
                           Text(
                             event.included
                                 ? 'Incluida en totales'
-                                : 'Pendiente de inclusión',
+                                : 'Excluida de totales',
                           ),
                           if (event.demonstration) const Text('Demostración'),
+                          if (event.evidenceStatus != null)
+                            Text(
+                              'Evidencia · ${statusLabel(event.evidenceStatus!)}',
+                            ),
+                          if (event.evidenceId != null)
+                            ActionButton(
+                              'Ver evidencia',
+                              () => openPage(
+                                context,
+                                EvidenceScreen(
+                                  widget.workspace,
+                                  widget.collaboration,
+                                  event.evidenceId!,
+                                ),
+                              ),
+                              secondary: true,
+                            ),
                         ],
                       ),
+                      actions: [
+                        Text(
+                          '${displayDate(report.start)} — ${displayDate(report.end)} · fin exclusivo',
+                        ),
+                      ],
                     ),
                   ),
                   secondary: true,
@@ -515,195 +694,96 @@ class _AttributionScreenState extends State<AttributionScreen> {
               ),
             ],
           ),
-        ],
-        retry: reload,
-      ),
-      if (widget.brand)
-        ActionButton(
-          'Crear enlace o código',
-          () => openPage(
-            context,
-            CreateMechanismScreen(
-              widget.repository,
-              widget.collaboration,
-              reload,
+          if (widget.workspace.brand && writable)
+            ActionButton(
+              'Crear enlace o código',
+              () => editOperation(
+                context,
+                CreateMechanismScreen(widget.workspace, widget.collaboration),
+                reload,
+              ),
             ),
-          ),
-        ),
+        ];
+      }, retry: reload),
       ActionButton('Actualizar', reload, secondary: true),
     ],
   );
 }
 
 class CreateMechanismScreen extends StatefulWidget {
-  const CreateMechanismScreen(
-    this.repository,
-    this.collaboration,
-    this.onSaved, {
-    super.key,
-  });
-  final PerformanceRepository repository;
+  const CreateMechanismScreen(this.workspace, this.collaboration, {super.key});
+  final PerformanceWorkspace workspace;
   final String collaboration;
-  final VoidCallback onSaved;
   @override
   State<CreateMechanismScreen> createState() => _CreateMechanismScreenState();
 }
 
 class _CreateMechanismScreenState extends State<CreateMechanismScreen> {
-  late Future<List<AttributionDestination>> destinations = widget.repository
+  late Future<List<AttributionDestination>> destinations = widget
+      .workspace
+      .repository
       .destinations();
+  OperationForm form(String kind, AttributionDestination? destination) =>
+      OperationForm(
+        kind == 'LINK' ? 'Crear enlace' : 'Crear código',
+        const {'label': 'Nombre'},
+        (fields, request) async {
+          if (fields['label']!.isEmpty || fields['label']!.length > 120) {
+            throw const Failure('Escribe un nombre de hasta 120 caracteres.');
+          }
+          await widget.workspace.write(widget.collaboration, request, () async {
+            await widget.workspace.repository.createMechanism(
+              widget.collaboration,
+              kind,
+              fields['label']!,
+              destination?.id,
+              request,
+            );
+          }, asBrand: true);
+        },
+        drafts: widget.workspace.drafts,
+        operationKey:
+            '${widget.collaboration}/create/$kind/${destination?.id ?? ''}',
+      );
   @override
-  Widget build(BuildContext context) => Screen(
-    'Enlaces y códigos',
-    children: [
-      AsyncContent(
-        destinations,
-        (items) => [
-          for (final destination in items)
-            Panel(
-              'Destino autorizado',
-              children: [
-                Text(destination.id),
-                SelectableText(destination.url),
-                ActionButton(
-                  'Crear enlace',
-                  () => editOperation(
-                    context,
-                    OperationForm(
-                      'Crear enlace',
-                      const {'label': 'Nombre del enlace'},
-                      (fields, request) async {
-                        await widget.repository.createMechanism(
-                          widget.collaboration,
-                          'LINK',
-                          fields['label']!,
-                          destination.id,
-                          request,
-                        );
-                        widget.onSaved();
-                      },
-                    ),
-                    () {},
-                  ),
-                ),
-              ],
-            ),
+  Widget build(BuildContext context) => PerformanceAccess(
+    widget.workspace,
+    widget.collaboration,
+    (writable) => Screen(
+      'Enlaces y códigos',
+      children: [
+        if (!writable || !widget.workspace.brand)
+          const Notice('Solo consulta.')
+        else ...[
           ActionButton(
             'Crear código',
-            () => editOperation(
-              context,
-              OperationForm(
-                'Crear código',
-                const {'label': 'Nombre del código'},
-                (fields, request) async {
-                  await widget.repository.createMechanism(
-                    widget.collaboration,
-                    'CODE',
-                    fields['label']!,
-                    null,
-                    request,
-                  );
-                  widget.onSaved();
-                },
-              ),
-              () {},
-            ),
+            () => openPage(context, form('CODE', null)),
+          ),
+          AsyncContent(
+            destinations,
+            (items) => [
+              if (items.isEmpty)
+                const Notice(
+                  'No hay destinos autorizados para enlaces. Puedes crear un código.',
+                ),
+              for (final destination in items)
+                Panel(
+                  'Destino autorizado',
+                  children: [
+                    SelectableText(destination.url),
+                    ActionButton(
+                      'Crear enlace',
+                      () => openPage(context, form('LINK', destination)),
+                    ),
+                  ],
+                ),
+            ],
+            retry: () => setState(() {
+              destinations = widget.workspace.repository.destinations();
+            }),
           ),
         ],
-        retry: () =>
-            setState(() => destinations = widget.repository.destinations()),
-      ),
-    ],
-  );
-}
-
-class InteractionForm extends StatefulWidget {
-  const InteractionForm(
-    this.repository,
-    this.collaboration,
-    this.mechanism, {
-    super.key,
-  });
-  final PerformanceRepository repository;
-  final String collaboration;
-  final AttributionMechanism mechanism;
-  @override
-  State<InteractionForm> createState() => _InteractionFormState();
-}
-
-class _InteractionFormState extends State<InteractionForm> {
-  late Future<Map<String, String>> evidence = load();
-  Future<Map<String, String>> load() async {
-    final result = <String, String>{};
-    for (var page = 0; ; page++) {
-      final data = await widget.repository.evidence(
-        widget.collaboration,
-        page,
-        status: 'VERIFIED',
-      );
-      for (final item in data.items) {
-        result[item.id] = item.description;
-      }
-      if (!data.hasNext) break;
-    }
-    return result;
-  }
-
-  @override
-  Widget build(BuildContext context) => FutureBuilder<Map<String, String>>(
-    future: evidence,
-    builder: (context, state) {
-      if (state.connectionState != ConnectionState.done) {
-        return const Screen(
-          'Registrar interacción',
-          children: [LinearProgressIndicator()],
-        );
-      }
-      if (state.hasError) {
-        return Screen(
-          'Registrar interacción',
-          children: [
-            Notice(
-              errorText(state.error!),
-              error: true,
-              retry: () => setState(() => evidence = load()),
-            ),
-          ],
-        );
-      }
-      if (state.data!.isEmpty) {
-        return const Screen(
-          'Registrar interacción',
-          children: [
-            Notice(
-              'Primero revisa una evidencia manual para respaldar la interacción.',
-            ),
-          ],
-        );
-      }
-      return OperationForm(
-        'Registrar interacción',
-        const {
-          'type': 'Tipo de interacción',
-          'time': 'Fecha de interacción',
-          'evidence': 'Evidencia verificada',
-        },
-        (fields, request) async {
-          final time = inputDate(fields['time']!);
-          if (time.isAfter(DateTime.now()) ||
-              !state.data!.containsKey(fields['evidence'])) {
-            throw const Failure('Selecciona una evidencia y una fecha pasada.');
-          }
-          await widget.repository.recordInteraction(
-            widget.mechanism,
-            fields['type']!,
-            time,
-            fields['evidence']!,
-            request,
-          );
-        },
-        choices: {'evidence': state.data!},
-      );
-    },
+      ],
+    ),
   );
 }

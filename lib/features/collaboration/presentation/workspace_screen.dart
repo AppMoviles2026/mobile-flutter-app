@@ -1,6 +1,6 @@
 import 'resolution_editor.dart';
 import '../../../core/domain/failure.dart';
-import '../../../core/presentation/operation_draft.dart';
+import '../../../core/application/operation_draft.dart';
 import '../../../core/domain/private_asset.dart';
 import '../../../core/presentation/asset_picker.dart';
 

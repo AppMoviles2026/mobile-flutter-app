@@ -35,6 +35,9 @@ class CollaborationCodec {
             ),
           )
           .toList(),
+      campaignId: row['campaignId'] as String?,
+      applicationId: row['applicationId'] as String?,
+      creatorId: row['creatorId'] as String?,
     );
   }
 
@@ -109,6 +112,7 @@ class CollaborationCodec {
       actions(row['availableActions']),
       review?['observations'] as String?,
       DateTime.tryParse(text(row, 'effectiveCorrectionDeadline')),
+      pieceNumber: row['pieceNumber'] as int? ?? 1,
       extensions: (row['correctionExtensions'] as List? ?? [])
           .cast<Json>()
           .map(

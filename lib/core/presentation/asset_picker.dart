@@ -8,7 +8,7 @@ import 'package:uuid/uuid.dart';
 import '../domain/failure.dart';
 import '../domain/private_asset.dart';
 import 'ui.dart';
-import 'operation_draft.dart';
+import '../application/operation_draft.dart';
 
 class AssetPicker extends StatefulWidget {
   const AssetPicker(

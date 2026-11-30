@@ -10,12 +10,21 @@ class Applicant {
     this.audience,
     this.location,
     this.active,
-    this.socialAccounts,
-  );
+    this.socialAccounts, {
+    this.creatorId,
+    this.linkedSocials = const [],
+  });
+  final String? creatorId;
+  final List<ApplicantSocialAccount> linkedSocials;
   final Proposal proposal;
   final String name, biography, niche, audience, location;
   final bool active;
   final List<String> socialAccounts;
+}
+
+class ApplicantSocialAccount {
+  const ApplicantSocialAccount(this.id, this.platform, this.username);
+  final String id, platform, username;
 }
 
 abstract interface class ApplicantRepository {

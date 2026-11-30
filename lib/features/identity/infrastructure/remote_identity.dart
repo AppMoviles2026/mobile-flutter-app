@@ -119,6 +119,7 @@ class RemoteIdentity implements IdentityRepository {
             row['platform'] as String,
             row['username'] as String? ?? '',
             row['status'] as String,
+            id: row['id'] as String?,
           ),
         )
         .toList();

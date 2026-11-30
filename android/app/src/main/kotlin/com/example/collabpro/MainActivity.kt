@@ -41,6 +41,29 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "collabpro/sharing")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "share") {
+                    result.notImplemented()
+                } else {
+                    val text = call.argument<String>("text")
+                    if (text.isNullOrBlank() || text.length > 2048) {
+                        result.error("INVALID_TEXT", "El enlace o código no es válido.", null)
+                    } else {
+                        try {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, text)
+                            }
+                            startActivity(Intent.createChooser(send, "Compartir mecanismo"))
+                            result.success(null)
+                        } catch (_: Exception) {
+                            result.error("SHARE_UNAVAILABLE", "No se pudo abrir el menú para compartir.", null)
+                        }
+                    }
+                }
+            }
+
     }
 
     @Deprecated("Android activity result bridge")

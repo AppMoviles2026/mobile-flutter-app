@@ -23,8 +23,12 @@ class AgreementTerms {
     this.proposal,
     this.compensation,
     this.acceptanceDeadline,
-    this.pieces,
-  );
+    this.pieces, {
+    this.campaignId,
+    this.applicationId,
+    this.creatorId,
+  });
+  final String? campaignId, applicationId, creatorId;
   final String version,
       title,
       brand,
@@ -116,6 +120,7 @@ class DeliveryRecord {
     this.observations,
     this.correctionDeadline, {
     this.extensions = const [],
+    this.pieceNumber = 1,
   });
   final String id, collaborationId, obligationId, status, submissionId;
   final int version, revision;
@@ -126,6 +131,7 @@ class DeliveryRecord {
   final String? observations;
   final DateTime? correctionDeadline;
   final List<CorrectionExtension> extensions;
+  final int pieceNumber;
 }
 
 class CorrectionExtension {

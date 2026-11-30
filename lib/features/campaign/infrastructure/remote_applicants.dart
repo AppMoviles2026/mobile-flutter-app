@@ -24,6 +24,17 @@ class RemoteApplicants implements ApplicantRepository {
           .cast<Json>()
           .map((social) => '${social['platform']} · ${social['username']}')
           .toList(),
+      creatorId: creator['id'] as String?,
+      linkedSocials: (creator['socialAccounts'] as List? ?? [])
+          .cast<Json>()
+          .map(
+            (s) => ApplicantSocialAccount(
+              s['id'] as String,
+              s['platform'] as String,
+              s['username'] as String? ?? '',
+            ),
+          )
+          .toList(),
     );
   }
 

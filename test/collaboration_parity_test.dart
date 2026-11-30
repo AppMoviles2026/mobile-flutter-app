@@ -6,7 +6,7 @@ import 'package:collabpro/core/domain/private_asset.dart';
 import 'package:collabpro/core/infrastructure/api.dart';
 import 'package:collabpro/core/infrastructure/remote_assets.dart';
 import 'package:collabpro/core/presentation/asset_picker.dart';
-import 'package:collabpro/core/presentation/operation_draft.dart';
+import 'package:collabpro/core/application/operation_draft.dart';
 import 'package:collabpro/core/presentation/workspace_ui.dart';
 import 'package:collabpro/features/collaboration/application/workspace_actions.dart';
 import 'package:collabpro/features/collaboration/domain/workspace.dart';

@@ -10,8 +10,10 @@ class MetricsSnapshot {
     this.capturedAt,
     this.start,
     this.end,
-    this.metrics,
-  );
+    this.metrics, {
+    this.submissionId,
+  });
+  final String? submissionId;
   final String id, source, provider, periodKind;
   final DateTime capturedAt, start, end;
   final Map<String, int> metrics;
@@ -24,15 +26,29 @@ class PublicationMetrics {
     this.platform,
     this.availability,
     this.submissions,
-    this.snapshot,
-  );
+    this.snapshot, {
+    this.publicationId,
+    this.bindings = const [],
+    this.lastRefresh,
+    this.appliesToCurrentContent = true,
+  });
+  final String? publicationId;
+  final List<PublicationBinding> bindings;
+  final MetricsRefresh? lastRefresh;
+  final bool appliesToCurrentContent;
   final String socialId, postId, platform, availability;
   final List<String> submissions;
   final MetricsSnapshot? snapshot;
 }
 
 class MetricsReport {
-  const MetricsReport(this.availability, this.evidenceCount, this.publications);
+  const MetricsReport(
+    this.availability,
+    this.evidenceCount,
+    this.publications, {
+    this.availablePublications = 0,
+  });
+  final int availablePublications;
   final String availability;
   final int evidenceCount;
   final PagedResult<PublicationMetrics> publications;
@@ -52,8 +68,13 @@ class PerformanceEvidence {
     this.status,
     this.version,
     this.demonstration,
-    this.observations,
-  );
+    this.observations, {
+    this.source = 'MANUAL',
+    this.submittedAt,
+    this.reviewedAt,
+  });
+  final String source;
+  final DateTime? submittedAt, reviewedAt;
   final String id, collaboration, description, status;
   final String? submissionId, observations;
   final List<ContentReference> references;
@@ -74,8 +95,13 @@ class AttributionMechanism {
     this.code,
     this.version,
     this.demonstration,
-    this.counts,
-  );
+    this.counts, {
+    this.collaborationId,
+    this.createdAt,
+  });
+  final String? collaborationId;
+  final DateTime? createdAt;
+  bool get available => status == 'ACTIVE' && availability == 'AVAILABLE';
   final String id, kind, label, status, availability;
   final String? url, code;
   final int version;
@@ -91,8 +117,12 @@ class AttributionReport {
     this.totals,
     this.demoTotals,
     this.warning,
-    this.mechanisms,
-  );
+    this.mechanisms, {
+    this.sources = const {},
+    this.periodEndBoundary = 'EXCLUSIVE',
+  });
+  final Map<String, String> sources;
+  final String periodEndBoundary;
   final String availability, warning;
   final DateTime start, end;
   final Map<String, int> totals, demoTotals;
@@ -110,16 +140,50 @@ class AttributionInteraction {
     this.source,
     this.time,
     this.included,
-    this.demonstration,
-  );
+    this.demonstration, {
+    this.id,
+    this.evidenceId,
+    this.evidenceStatus,
+    this.recordedAt,
+  });
+  final String? id, evidenceId, evidenceStatus;
+  final DateTime? recordedAt;
   final String type, source;
   final DateTime time;
   final bool included, demonstration;
 }
 
+class PublicationBinding {
+  const PublicationBinding(this.submissionId, this.url);
+  final String submissionId, url;
+}
+
+class MetricsRefresh {
+  const MetricsRefresh(this.status, this.checkedAt);
+  final String status;
+  final DateTime checkedAt;
+}
+
+class SocialMetricsSource {
+  const SocialMetricsSource(this.id, this.username);
+  final String id, username;
+}
+
+class SubmissionMetricsSource {
+  const SubmissionMetricsSource(this.id, this.label, this.postId);
+  final String id, label;
+  final String? postId;
+}
+
+class PerformanceSources {
+  const PerformanceSources(this.socials, this.submissions);
+  final List<SocialMetricsSource> socials;
+  final List<SubmissionMetricsSource> submissions;
+}
+
 abstract interface class PerformanceRepository {
   Future<MetricsReport> metrics(String collaboration, int page);
-  Future<void> refresh(
+  Future<MetricsRefresh> refresh(
     String collaboration,
     String social,
     String submission,
@@ -181,6 +245,8 @@ abstract interface class PerformanceRepository {
   );
   Future<PagedResult<AttributionInteraction>> interactions(
     String mechanism,
-    int page,
-  );
+    int page, {
+    DateTime? start,
+    DateTime? end,
+  });
 }
