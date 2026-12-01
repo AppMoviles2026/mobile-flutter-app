@@ -11,6 +11,17 @@ import '../application/billing_commands.dart';
 import '../application/paypal_links.dart';
 import '../domain/sandbox_billing.dart';
 
+String billingFailureMessage(Failure failure) => switch (failure.code) {
+  'METHOD_REQUIRED' => 'Falta una cuenta PayPal activa para continuar. La empresa debe vincular su cuenta en Inicio → Pagos y suscripción. Para pagar una colaboración, el creador también debe vincular la suya en Inicio → Cuenta receptora. Después vuelve a intentar la operación.',
+  'CONCURRENT_UPDATE' => 'El estado cambió. Espera la actualización automática, revisa el nuevo estado y vuelve a confirmar.',
+  'AWAITING_APPROVAL' => 'Primero abre PayPal y aprueba la orden con la cuenta Sandbox vinculada. Después regresa y confirma el ingreso.',
+  'PROVIDER_NOT_CONFIGURED' => 'Esta opción de PayPal Sandbox no está disponible. Debe revisarse la configuración del servicio.',
+  'PROVIDER_PERMISSION_REQUIRED' => 'La aplicación de PayPal Sandbox no tiene habilitado el permiso necesario. Debe revisarse su configuración en PayPal Developer.',
+  'PROVIDER_UNAVAILABLE' => 'PayPal Sandbox no respondió. Revisa el estado de la operación antes de volver a intentarlo.',
+  'PROVIDER_ACCOUNT_MISMATCH' || 'OWNERSHIP_CONFLICT' => 'La cuenta PayPal no coincide con la vinculada. Abre PayPal con la cuenta Sandbox que vinculaste en CollabPro.',
+  _ => failure.message,
+};
+
 Future<void> openPayPal(Uri url) async {
   paypalApproval(url.toString());
   if (!await launchUrl(url, mode: LaunchMode.externalApplication)) {
@@ -304,7 +315,6 @@ class _BillingWorkspaceState extends State<BillingWorkspace>
       final nextMethods = await repository.methods(methodPage);
       if (!canRefresh || currentRevision != revision) return;
       setState(() {
-        error = null;
         authorization = Future.value(nextAuthorization);
         methods = Future.value(nextMethods);
         if (nextSubscription != null) {
@@ -344,6 +354,14 @@ class _BillingWorkspaceState extends State<BillingWorkspace>
     () => run(() async {
       try {
         await widget.commands.start(command);
+      } on Failure catch (failure) {
+        throw Failure(
+          billingFailureMessage(failure),
+          status: failure.status,
+          fields: failure.fields,
+          uncertain: failure.uncertain,
+          code: failure.code,
+        );
       } finally {
         if (mounted) reload();
       }
@@ -768,7 +786,6 @@ class _CompensationScreenState extends State<CompensationScreen>
       final checked = await repository.compensation(widget.collaboration);
       if (!canRefresh || currentRevision != revision) return;
       setState(() {
-        error = null;
         value = Future.value(checked);
       });
     } on Object catch (failure) {
@@ -813,6 +830,14 @@ class _CompensationScreenState extends State<CompensationScreen>
     () => run(() async {
       try {
         await widget.commands.start(command);
+      } on Failure catch (failure) {
+        throw Failure(
+          billingFailureMessage(failure),
+          status: failure.status,
+          fields: failure.fields,
+          uncertain: failure.uncertain,
+          code: failure.code,
+        );
       } finally {
         if (mounted) reload();
       }
@@ -861,6 +886,10 @@ class _CompensationScreenState extends State<CompensationScreen>
             if (widget.brand &&
                 record.canPay &&
                 record.actions.contains('INITIATE_PAYMENT')) ...[
+              if (!record.funded)
+                const Notice(
+                  'Para pagar, la empresa y el creador deben tener sus cuentas PayPal vinculadas. Al iniciar se prepara la orden; después debes abrir PayPal y aprobarla.',
+                ),
               if (!record.funded)
                 AsyncContent(methods ??= widget.commands.usableMethods(), (
                   available,
@@ -931,6 +960,14 @@ class _CompensationScreenState extends State<CompensationScreen>
                 record.canPay &&
                 record.actions.contains('CONFIRM_FUNDING') &&
                 !record.funded) ...[
+              if (record.url != null)
+                const Notice(
+                  'Orden preparada. Pulsa «Continuar en PayPal», autoriza el pago y regresa. Después pulsa «Confirmar ingreso».',
+                )
+              else
+                const Notice(
+                  'La aprobación de PayPal aún no está disponible. El estado se verifica automáticamente; revisa si aparece un motivo en esta pantalla.',
+                ),
               if (record.url != null)
                 ActionButton(
                   'Continuar en PayPal',

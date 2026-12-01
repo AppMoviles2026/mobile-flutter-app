@@ -883,4 +883,54 @@ void main() {
     expect(compensationReads, completedReads);
     expect(posts, hasLength(1));
   });
+  testWidgets(
+    'missing PayPal account explains next steps and survives automatic refresh',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.binding.setSurfaceSize(const Size(500, 2400));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      var posts = 0;
+      final client = MockClient((request) async {
+        if (request.method == 'POST') {
+          posts++;
+          return response({
+            'message': 'Required payment method',
+            'code': 'METHOD_REQUIRED',
+          }, 422);
+        }
+        return reads(
+          request,
+          payment: compensation(status: 'AWAITING_COMPANY_APPROVAL'),
+        );
+      });
+      addTearDown(client.close);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CompensationScreen(
+            commands(client, BillingMemoryStore()),
+            'collaboration',
+            true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Iniciar pago'));
+      await tester.tap(find.text('Iniciar pago'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirmar'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Falta una cuenta PayPal activa para continuar.'),
+        findsOneWidget,
+      );
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Falta una cuenta PayPal activa para continuar.'),
+        findsOneWidget,
+      );
+      expect(posts, 1);
+    },
+  );
 }
