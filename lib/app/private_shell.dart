@@ -193,11 +193,18 @@ class _DashboardState extends State<Dashboard> {
                 Text(
                   '$value ${brand ? 'campañas propias' : 'postulaciones propias'}',
                 ),
-                ActionButton('Actualizar', reload, secondary: true),
               ],
             ),
           ],
           retry: reload,
+
+          load: () => widget.account.isBrand
+              ? widget.model.campaigns
+                    .mine(0, size: 1)
+                    .then((page) => page.total)
+              : widget.model.applications
+                    .applications(0, size: 1)
+                    .then((page) => page.total),
         ),
         ActionButton(
           brand ? 'Mis campañas' : 'Explorar campañas',
@@ -234,6 +241,10 @@ class _DashboardState extends State<Dashboard> {
                 ),
             ],
             retry: reload,
+
+            load: () => widget.model.campaigns
+                .published(0, size: 5)
+                .then((page) => page.items),
           ),
       ],
     );

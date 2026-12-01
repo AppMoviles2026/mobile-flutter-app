@@ -196,9 +196,11 @@ class _AgreementScreenState extends State<AgreementScreen>
                       }
                     }),
             ),
-          ActionButton('Actualizar', busy ? null : reload, secondary: true),
         ],
         retry: reload,
+
+        load: () => repo.agreement(widget.id),
+        autoRefresh: !busy,
       ),
     ],
   );
@@ -413,9 +415,10 @@ class _CollaborationScreenState extends State<CollaborationScreen> {
               ),
               secondary: true,
             ),
-            ActionButton('Actualizar', reload, secondary: true),
           ],
           retry: reload,
+
+          load: () => widget.workspace.repository.collaboration(widget.id),
         ),
       ],
     );
@@ -622,9 +625,10 @@ class _DeliveryScreenState extends State<DeliveryScreen> {
             ),
             secondary: true,
           ),
-          ActionButton('Actualizar', reload, secondary: true),
         ],
         retry: reload,
+
+        load: () => widget.workspace.repository.delivery(widget.id),
       ),
     ],
   );
@@ -717,6 +721,8 @@ class _DeliveryVersionsState extends State<DeliveryVersions> {
           ),
         ],
         retry: reload,
+
+        load: () => widget.repository.revisions(widget.delivery, page),
       ),
     ],
   );
@@ -840,9 +846,10 @@ class _IncidentScreenState extends State<IncidentScreen> {
                 ),
                 secondary: true,
               ),
-          ActionButton('Actualizar', reload, secondary: true),
         ],
         retry: reload,
+
+        load: () => widget.workspace.repository.incident(widget.id),
       ),
     ],
   );

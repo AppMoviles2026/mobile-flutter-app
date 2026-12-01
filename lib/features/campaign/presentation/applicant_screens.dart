@@ -27,9 +27,9 @@ class _ApplicantsScreenState extends State<ApplicantsScreen> {
     widget.campaign,
     page,
   );
-  void reload() => setState(
-    () => items = widget.repository.list(widget.campaign, page, status: status),
-  );
+  void reload() => setState(() {
+    items = widget.repository.list(widget.campaign, page, status: status);
+  });
 
   @override
   Widget build(BuildContext context) => Screen(
@@ -83,10 +83,12 @@ class _ApplicantsScreenState extends State<ApplicantsScreen> {
               page = value;
               reload();
             },
-            refresh: reload,
           ),
         ],
         retry: reload,
+
+        load: () =>
+            widget.repository.list(widget.campaign, page, status: status),
       ),
     ],
   );
@@ -114,10 +116,9 @@ class _ApplicantScreenState extends State<ApplicantScreen>
     widget.campaign,
     widget.application,
   );
-  void reload() => setState(
-    () =>
-        details = widget.repository.detail(widget.campaign, widget.application),
-  );
+  void reload() => setState(() {
+    details = widget.repository.detail(widget.campaign, widget.application);
+  });
   Future<void> decide(Applicant applicant, bool selected) => run(() async {
     final value = await widget.repository.decide(
       widget.campaign,
@@ -125,7 +126,11 @@ class _ApplicantScreenState extends State<ApplicantScreen>
       selected,
       reason.text,
     );
-    if (mounted) setState(() => details = Future.value(value));
+    if (mounted) {
+      setState(() {
+        details = Future.value(value);
+      });
+    }
   });
   @override
   void dispose() {
@@ -176,13 +181,12 @@ class _ApplicantScreenState extends State<ApplicantScreen>
               'Preparar acuerdo',
               busy ? null : () => widget.onSelected(applicant.proposal.id),
             ),
-          ActionButton(
-            'Verificar estado',
-            busy ? null : reload,
-            secondary: true,
-          ),
         ],
         retry: reload,
+
+        load: () =>
+            widget.repository.detail(widget.campaign, widget.application),
+        autoRefresh: !busy,
       ),
     ],
   );

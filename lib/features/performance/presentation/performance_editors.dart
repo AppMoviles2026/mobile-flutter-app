@@ -103,13 +103,8 @@ class _MetricsEditorState extends State<MetricsEditor> {
         retry: () => setState(() {
           sources = load();
         }),
-      ),
-      ActionButton(
-        'Actualizar cuentas y entregas',
-        () => setState(() {
-          sources = load();
-        }),
-        secondary: true,
+
+        load: load,
       ),
     ],
   );

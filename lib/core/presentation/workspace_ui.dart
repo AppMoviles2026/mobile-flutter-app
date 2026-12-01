@@ -166,15 +166,12 @@ class _RemoteListState<T> extends State<RemoteList<T>> {
                     : null,
                 child: const Text('Siguiente'),
               ),
-              IconButton(
-                onPressed: reload,
-                tooltip: 'Actualizar',
-                icon: const Icon(Icons.refresh),
-              ),
             ],
           ),
         ],
         retry: reload,
+
+        load: fetch,
       ),
     ],
   );

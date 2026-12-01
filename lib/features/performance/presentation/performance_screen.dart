@@ -158,78 +158,83 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
     'Resultados',
     children: [
       PendingPerformancePanel(widget.workspace, reload),
-      AsyncContent(report, (data) {
-        final writable = data.$1, value = data.$2;
-        return [
-          if (!writable)
-            const Notice(
-              'Solo consulta. Esta colaboración no permite operaciones de escritura.',
-            ),
-          Panel(
-            'Métricas automáticas',
-            children: [
-              Text(statusLabel(value.availability)),
-              Text('${value.availablePublications} publicaciones con datos'),
-              Text('${value.evidenceCount} evidencias manuales'),
-            ],
-          ),
-          for (final publication in value.publications.items)
+      AsyncContent(
+        report,
+        (data) {
+          final writable = data.$1, value = data.$2;
+          return [
+            if (!writable)
+              const Notice(
+                'Solo consulta. Esta colaboración no permite operaciones de escritura.',
+              ),
             Panel(
-              '${publication.platform} · ${publication.postId}',
+              'Métricas automáticas',
               children: [
-                Text(statusLabel(publication.availability)),
-                if (!publication.appliesToCurrentContent)
-                  const Notice(
-                    'Estos datos corresponden a una versión anterior del contenido.',
-                  ),
-                if (publication.lastRefresh case final refresh?)
-                  Text(
-                    'Última consulta · ${statusLabel(refresh.status)} · ${displayDate(refresh.checkedAt)}',
-                  ),
-                for (final binding in publication.bindings)
-                  AssetReference(
-                    widget.workspace.assets,
-                    'performance-assets',
-                    url: binding.url,
-                  ),
-                if (publication.snapshot case final snapshot?)
-                  ...snapshotFacts(snapshot),
+                Text(statusLabel(value.availability)),
+                Text('${value.availablePublications} publicaciones con datos'),
+                Text('${value.evidenceCount} evidencias manuales'),
               ],
             ),
-          Wrap(
-            spacing: 8,
-            children: [
-              OutlinedButton(
-                onPressed: page == 0
-                    ? null
-                    : () {
-                        page--;
-                        reload();
-                      },
-                child: const Text('Anterior'),
+            for (final publication in value.publications.items)
+              Panel(
+                '${publication.platform} · ${publication.postId}',
+                children: [
+                  Text(statusLabel(publication.availability)),
+                  if (!publication.appliesToCurrentContent)
+                    const Notice(
+                      'Estos datos corresponden a una versión anterior del contenido.',
+                    ),
+                  if (publication.lastRefresh case final refresh?)
+                    Text(
+                      'Última consulta · ${statusLabel(refresh.status)} · ${displayDate(refresh.checkedAt)}',
+                    ),
+                  for (final binding in publication.bindings)
+                    AssetReference(
+                      widget.workspace.assets,
+                      'performance-assets',
+                      url: binding.url,
+                    ),
+                  if (publication.snapshot case final snapshot?)
+                    ...snapshotFacts(snapshot),
+                ],
               ),
-              OutlinedButton(
-                onPressed: value.publications.hasNext
-                    ? () {
-                        page++;
-                        reload();
-                      }
-                    : null,
-                child: const Text('Siguiente'),
-              ),
-            ],
-          ),
-          if (writable)
-            ActionButton(
-              'Consultar métricas de TikTok',
-              () => editOperation(
-                context,
-                MetricsEditor(widget.workspace, widget.collaboration),
-                reload,
-              ),
+            Wrap(
+              spacing: 8,
+              children: [
+                OutlinedButton(
+                  onPressed: page == 0
+                      ? null
+                      : () {
+                          page--;
+                          reload();
+                        },
+                  child: const Text('Anterior'),
+                ),
+                OutlinedButton(
+                  onPressed: value.publications.hasNext
+                      ? () {
+                          page++;
+                          reload();
+                        }
+                      : null,
+                  child: const Text('Siguiente'),
+                ),
+              ],
             ),
-        ];
-      }, retry: reload),
+            if (writable)
+              ActionButton(
+                'Consultar métricas de TikTok',
+                () => editOperation(
+                  context,
+                  MetricsEditor(widget.workspace, widget.collaboration),
+                  reload,
+                ),
+              ),
+          ];
+        },
+        retry: reload,
+        load: load,
+      ),
       ActionButton(
         'Evidencia manual',
         () => openPage(
@@ -262,7 +267,6 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
         ),
         secondary: true,
       ),
-      ActionButton('Actualizar', reload, secondary: true),
     ],
   );
 }
@@ -359,78 +363,83 @@ class _EvidenceScreenState extends State<EvidenceScreen> {
     'Detalle de evidencia',
     children: [
       PendingPerformancePanel(widget.workspace, reload),
-      AsyncContent(value, (data) {
-        final writable = data.$1, evidence = data.$2;
-        return [
-          Panel(
-            evidence.description,
-            children: [
-              Text(statusLabel(evidence.status)),
-              Text('Fuente · ${statusLabel(evidence.source)}'),
-              if (evidence.demonstration) const Text('Demostración'),
-              Text('Observada ${displayDate(evidence.observedAt)}'),
-              Text(
-                '${displayDate(evidence.start)} — ${displayDate(evidence.end)}',
-              ),
-              if (evidence.submittedAt != null)
-                Text('Registrada ${displayDate(evidence.submittedAt)}'),
-              if (evidence.reviewedAt != null)
-                Text('Revisada ${displayDate(evidence.reviewedAt)}'),
-              ...metricRows(evidence.metrics),
-              for (final ref in evidence.references)
-                AssetReference(
-                  widget.workspace.assets,
-                  'performance-assets',
-                  url: ref.url,
-                  id: ref.assetId,
+      AsyncContent(
+        value,
+        (data) {
+          final writable = data.$1, evidence = data.$2;
+          return [
+            Panel(
+              evidence.description,
+              children: [
+                Text(statusLabel(evidence.status)),
+                Text('Fuente · ${statusLabel(evidence.source)}'),
+                if (evidence.demonstration) const Text('Demostración'),
+                Text('Observada ${displayDate(evidence.observedAt)}'),
+                Text(
+                  '${displayDate(evidence.start)} — ${displayDate(evidence.end)}',
                 ),
-              if (evidence.observations != null) Text(evidence.observations!),
-            ],
-          ),
-          if (!writable) const Notice('Solo consulta.'),
-          if (widget.workspace.brand &&
-              writable &&
-              evidence.status == 'UNVERIFIED')
-            for (final verified in [true, false])
-              ActionButton(
-                verified ? 'Verificar evidencia' : 'Rechazar evidencia',
-                () => editOperation(
-                  context,
-                  OperationForm(
-                    verified ? 'Verificar evidencia' : 'Rechazar evidencia',
-                    const {'observations': 'Observaciones'},
-                    (fields, request) async {
-                      final notes = fields['observations']!;
-                      if (notes.length > 2000 || (!verified && notes.isEmpty)) {
-                        throw const Failure(
-                          'Escribe observaciones de hasta 2000 caracteres; son obligatorias al rechazar.',
-                        );
-                      }
-                      await widget.workspace.write(
-                        widget.collaboration,
-                        request,
-                        () async {
-                          await widget.workspace.repository.reviewEvidence(
-                            evidence,
-                            verified,
-                            notes,
-                            request,
-                          );
-                        },
-                        asBrand: true,
-                      );
-                    },
-                    drafts: widget.workspace.drafts,
-                    operationKey:
-                        '${widget.collaboration}/review/${evidence.id}/$verified',
+                if (evidence.submittedAt != null)
+                  Text('Registrada ${displayDate(evidence.submittedAt)}'),
+                if (evidence.reviewedAt != null)
+                  Text('Revisada ${displayDate(evidence.reviewedAt)}'),
+                ...metricRows(evidence.metrics),
+                for (final ref in evidence.references)
+                  AssetReference(
+                    widget.workspace.assets,
+                    'performance-assets',
+                    url: ref.url,
+                    id: ref.assetId,
                   ),
-                  reload,
+                if (evidence.observations != null) Text(evidence.observations!),
+              ],
+            ),
+            if (!writable) const Notice('Solo consulta.'),
+            if (widget.workspace.brand &&
+                writable &&
+                evidence.status == 'UNVERIFIED')
+              for (final verified in [true, false])
+                ActionButton(
+                  verified ? 'Verificar evidencia' : 'Rechazar evidencia',
+                  () => editOperation(
+                    context,
+                    OperationForm(
+                      verified ? 'Verificar evidencia' : 'Rechazar evidencia',
+                      const {'observations': 'Observaciones'},
+                      (fields, request) async {
+                        final notes = fields['observations']!;
+                        if (notes.length > 2000 ||
+                            (!verified && notes.isEmpty)) {
+                          throw const Failure(
+                            'Escribe observaciones de hasta 2000 caracteres; son obligatorias al rechazar.',
+                          );
+                        }
+                        await widget.workspace.write(
+                          widget.collaboration,
+                          request,
+                          () async {
+                            await widget.workspace.repository.reviewEvidence(
+                              evidence,
+                              verified,
+                              notes,
+                              request,
+                            );
+                          },
+                          asBrand: true,
+                        );
+                      },
+                      drafts: widget.workspace.drafts,
+                      operationKey:
+                          '${widget.collaboration}/review/${evidence.id}/$verified',
+                    ),
+                    reload,
+                  ),
+                  secondary: !verified,
                 ),
-                secondary: !verified,
-              ),
-        ];
-      }, retry: reload),
-      ActionButton('Actualizar', reload, secondary: true),
+          ];
+        },
+        retry: reload,
+        load: load,
+      ),
     ],
   );
 }
@@ -511,201 +520,209 @@ class _AttributionScreenState extends State<AttributionScreen>
         end.clear();
         filter();
       }, secondary: true),
-      AsyncContent(value, (data) {
-        final writable = data.$1, report = data.$2;
-        return [
-          if (!writable) const Notice('Solo consulta.'),
-          Panel(
-            'Resultados estimados',
-            children: [
-              Text(statusLabel(report.availability)),
-              Text(report.warning),
-              Text(
-                '${displayDate(report.start)} — ${displayDate(report.end)} · fin exclusivo',
-              ),
-              ...metricRows(report.totals),
-              for (final source in report.sources.entries)
-                Text(
-                  'Fuente de ${statusLabel(source.key)} · ${statusLabel(source.value)}',
-                ),
-            ],
-          ),
-          Panel(
-            'Datos de demostración',
-            children: metricRows(report.demoTotals),
-          ),
-          for (final mechanism in report.mechanisms.items)
+      AsyncContent(
+        value,
+        (data) {
+          final writable = data.$1, report = data.$2;
+          return [
+            if (!writable) const Notice('Solo consulta.'),
             Panel(
-              mechanism.label,
+              'Resultados estimados',
               children: [
-                Text(statusLabel(mechanism.kind)),
-                Text(statusLabel(mechanism.status)),
-                Text(statusLabel(mechanism.availability)),
-                if (mechanism.demonstration) const Text('Demostración'),
-                if (mechanism.url != null) SelectableText(mechanism.url!),
-                if (mechanism.code != null) SelectableText(mechanism.code!),
-                ...metricRows(mechanism.counts),
-                if (mechanism.available) ...[
-                  if (PerformanceInputs.tracking(mechanism.url) != null ||
-                      mechanism.code != null)
-                    ActionButton(
-                      nativeSharing ? 'Compartir' : 'Copiar',
-                      busy
-                          ? null
-                          : () => run(
-                              () => sharePerformance(
-                                PerformanceInputs.tracking(mechanism.url)
-                                        ?.toString() ??
-                                    mechanism.code!,
-                              ),
-                            ),
-                      secondary: true,
-                    ),
-                  if (PerformanceInputs.tracking(mechanism.url) != null)
-                    ActionButton(
-                      'Abrir enlace público',
-                      busy
-                          ? null
-                          : () => run(() => openTrackingLink(mechanism.url!)),
-                      secondary: true,
-                    ),
-                ],
-                if (widget.workspace.brand &&
-                    writable &&
-                    mechanism.availability != 'COLLABORATION_CANCELLED')
-                  ActionButton(
-                    mechanism.status == 'ACTIVE' ? 'Desactivar' : 'Activar',
-                    () => editOperation(
-                      context,
-                      OperationForm(
-                        'Cambiar estado',
-                        const {},
-                        (_, request) async {
-                          await widget.workspace.write(
-                            widget.collaboration,
-                            request,
-                            () async {
-                              await widget.workspace.repository.changeMechanism(
-                                mechanism,
-                                mechanism.status != 'ACTIVE',
-                                request,
-                              );
-                            },
-                            asBrand: true,
-                          );
-                        },
-                        drafts: widget.workspace.drafts,
-                        operationKey:
-                            '${widget.collaboration}/status/${mechanism.id}',
-                      ),
-                      reload,
-                    ),
-                    secondary: true,
+                Text(statusLabel(report.availability)),
+                Text(report.warning),
+                Text(
+                  '${displayDate(report.start)} — ${displayDate(report.end)} · fin exclusivo',
+                ),
+                ...metricRows(report.totals),
+                for (final source in report.sources.entries)
+                  Text(
+                    'Fuente de ${statusLabel(source.key)} · ${statusLabel(source.value)}',
                   ),
-                if (widget.workspace.brand && writable && mechanism.available)
-                  ActionButton(
-                    'Registrar interacción',
-                    () => editOperation(
-                      context,
-                      InteractionForm(
-                        widget.workspace,
-                        widget.collaboration,
-                        mechanism,
-                      ),
-                      reload,
-                    ),
-                    secondary: true,
-                  ),
-                ActionButton(
-                  'Ver interacciones',
-                  () => openPage(
-                    context,
-                    RemoteList<AttributionInteraction>(
-                      'Interacciones',
-                      (page) => widget.workspace.repository.interactions(
-                        mechanism.id,
-                        page,
-                        start: report.start,
-                        end: report.end,
-                      ),
-                      (context, event) => Panel(
-                        statusLabel(event.type),
-                        children: [
-                          Text('Ocurrió ${displayDate(event.time)}'),
-                          if (event.recordedAt != null)
-                            Text('Registrada ${displayDate(event.recordedAt)}'),
-                          Text('Fuente · ${statusLabel(event.source)}'),
-                          Text(
-                            event.included
-                                ? 'Incluida en totales'
-                                : 'Excluida de totales',
-                          ),
-                          if (event.demonstration) const Text('Demostración'),
-                          if (event.evidenceStatus != null)
-                            Text(
-                              'Evidencia · ${statusLabel(event.evidenceStatus!)}',
-                            ),
-                          if (event.evidenceId != null)
-                            ActionButton(
-                              'Ver evidencia',
-                              () => openPage(
-                                context,
-                                EvidenceScreen(
-                                  widget.workspace,
-                                  widget.collaboration,
-                                  event.evidenceId!,
+              ],
+            ),
+            Panel(
+              'Datos de demostración',
+              children: metricRows(report.demoTotals),
+            ),
+            for (final mechanism in report.mechanisms.items)
+              Panel(
+                mechanism.label,
+                children: [
+                  Text(statusLabel(mechanism.kind)),
+                  Text(statusLabel(mechanism.status)),
+                  Text(statusLabel(mechanism.availability)),
+                  if (mechanism.demonstration) const Text('Demostración'),
+                  if (mechanism.url != null) SelectableText(mechanism.url!),
+                  if (mechanism.code != null) SelectableText(mechanism.code!),
+                  ...metricRows(mechanism.counts),
+                  if (mechanism.available) ...[
+                    if (PerformanceInputs.tracking(mechanism.url) != null ||
+                        mechanism.code != null)
+                      ActionButton(
+                        nativeSharing ? 'Compartir' : 'Copiar',
+                        busy
+                            ? null
+                            : () => run(
+                                () => sharePerformance(
+                                  PerformanceInputs.tracking(mechanism.url)
+                                          ?.toString() ??
+                                      mechanism.code!,
                                 ),
                               ),
-                              secondary: true,
+                        secondary: true,
+                      ),
+                    if (PerformanceInputs.tracking(mechanism.url) != null)
+                      ActionButton(
+                        'Abrir enlace público',
+                        busy
+                            ? null
+                            : () => run(() => openTrackingLink(mechanism.url!)),
+                        secondary: true,
+                      ),
+                  ],
+                  if (widget.workspace.brand &&
+                      writable &&
+                      mechanism.availability != 'COLLABORATION_CANCELLED')
+                    ActionButton(
+                      mechanism.status == 'ACTIVE' ? 'Desactivar' : 'Activar',
+                      () => editOperation(
+                        context,
+                        OperationForm(
+                          'Cambiar estado',
+                          const {},
+                          (_, request) async {
+                            await widget.workspace.write(
+                              widget.collaboration,
+                              request,
+                              () async {
+                                await widget.workspace.repository
+                                    .changeMechanism(
+                                      mechanism,
+                                      mechanism.status != 'ACTIVE',
+                                      request,
+                                    );
+                              },
+                              asBrand: true,
+                            );
+                          },
+                          drafts: widget.workspace.drafts,
+                          operationKey:
+                              '${widget.collaboration}/status/${mechanism.id}',
+                        ),
+                        reload,
+                      ),
+                      secondary: true,
+                    ),
+                  if (widget.workspace.brand && writable && mechanism.available)
+                    ActionButton(
+                      'Registrar interacción',
+                      () => editOperation(
+                        context,
+                        InteractionForm(
+                          widget.workspace,
+                          widget.collaboration,
+                          mechanism,
+                        ),
+                        reload,
+                      ),
+                      secondary: true,
+                    ),
+                  ActionButton(
+                    'Ver interacciones',
+                    () => openPage(
+                      context,
+                      RemoteList<AttributionInteraction>(
+                        'Interacciones',
+                        (page) => widget.workspace.repository.interactions(
+                          mechanism.id,
+                          page,
+                          start: report.start,
+                          end: report.end,
+                        ),
+                        (context, event) => Panel(
+                          statusLabel(event.type),
+                          children: [
+                            Text('Ocurrió ${displayDate(event.time)}'),
+                            if (event.recordedAt != null)
+                              Text(
+                                'Registrada ${displayDate(event.recordedAt)}',
+                              ),
+                            Text('Fuente · ${statusLabel(event.source)}'),
+                            Text(
+                              event.included
+                                  ? 'Incluida en totales'
+                                  : 'Excluida de totales',
                             ),
+                            if (event.demonstration) const Text('Demostración'),
+                            if (event.evidenceStatus != null)
+                              Text(
+                                'Evidencia · ${statusLabel(event.evidenceStatus!)}',
+                              ),
+                            if (event.evidenceId != null)
+                              ActionButton(
+                                'Ver evidencia',
+                                () => openPage(
+                                  context,
+                                  EvidenceScreen(
+                                    widget.workspace,
+                                    widget.collaboration,
+                                    event.evidenceId!,
+                                  ),
+                                ),
+                                secondary: true,
+                              ),
+                          ],
+                        ),
+                        actions: [
+                          Text(
+                            '${displayDate(report.start)} — ${displayDate(report.end)} · fin exclusivo',
+                          ),
                         ],
                       ),
-                      actions: [
-                        Text(
-                          '${displayDate(report.start)} — ${displayDate(report.end)} · fin exclusivo',
-                        ),
-                      ],
                     ),
+                    secondary: true,
                   ),
-                  secondary: true,
+                ],
+              ),
+            Wrap(
+              spacing: 8,
+              children: [
+                OutlinedButton(
+                  onPressed: page == 0
+                      ? null
+                      : () {
+                          page--;
+                          reload();
+                        },
+                  child: const Text('Anterior'),
+                ),
+                OutlinedButton(
+                  onPressed: report.mechanisms.hasNext
+                      ? () {
+                          page++;
+                          reload();
+                        }
+                      : null,
+                  child: const Text('Siguiente'),
                 ),
               ],
             ),
-          Wrap(
-            spacing: 8,
-            children: [
-              OutlinedButton(
-                onPressed: page == 0
-                    ? null
-                    : () {
-                        page--;
-                        reload();
-                      },
-                child: const Text('Anterior'),
+            if (widget.workspace.brand && writable)
+              ActionButton(
+                'Crear enlace o código',
+                () => editOperation(
+                  context,
+                  CreateMechanismScreen(widget.workspace, widget.collaboration),
+                  reload,
+                ),
               ),
-              OutlinedButton(
-                onPressed: report.mechanisms.hasNext
-                    ? () {
-                        page++;
-                        reload();
-                      }
-                    : null,
-                child: const Text('Siguiente'),
-              ),
-            ],
-          ),
-          if (widget.workspace.brand && writable)
-            ActionButton(
-              'Crear enlace o código',
-              () => editOperation(
-                context,
-                CreateMechanismScreen(widget.workspace, widget.collaboration),
-                reload,
-              ),
-            ),
-        ];
-      }, retry: reload),
-      ActionButton('Actualizar', reload, secondary: true),
+          ];
+        },
+        retry: reload,
+        load: load,
+        autoRefresh: !busy,
+      ),
     ],
   );
 }

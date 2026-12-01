@@ -65,8 +65,9 @@ class _CampaignListState extends State<CampaignList>
     super.dispose();
   }
 
-  void reload() =>
-      setState(() => items = widget.model.list(widget.brand, filters, index));
+  void reload() => setState(() {
+    items = widget.model.list(widget.brand, filters, index);
+  });
 
   void search() {
     index = 0;
@@ -192,10 +193,12 @@ class _CampaignListState extends State<CampaignList>
             index: page.index,
             hasNext: page.hasNext,
             onPage: goToPage,
-            refresh: reload,
           ),
         ],
         retry: reload,
+
+        load: () => widget.model.list(widget.brand, filters, index),
+        autoRefresh: !pendingFilters,
       ),
     ],
   );
@@ -207,14 +210,12 @@ class PageButtons extends StatelessWidget {
     required this.index,
     required this.hasNext,
     required this.onPage,
-    required this.refresh,
     this.enabled = true,
   });
   final int index;
   final bool hasNext;
   final bool enabled;
   final ValueChanged<int> onPage;
-  final VoidCallback refresh;
 
   @override
   Widget build(BuildContext context) => Wrap(
@@ -228,11 +229,6 @@ class PageButtons extends StatelessWidget {
       OutlinedButton(
         onPressed: enabled && hasNext ? () => onPage(index + 1) : null,
         child: const Text('Siguiente'),
-      ),
-      IconButton(
-        tooltip: 'Actualizar',
-        onPressed: refresh,
-        icon: const Icon(Icons.refresh),
       ),
     ],
   );
@@ -330,7 +326,9 @@ class _CampaignDetailState extends State<CampaignDetail>
     super.dispose();
   }
 
-  void reload() => setState(() => details = load());
+  void reload() => setState(() {
+    details = load();
+  });
 
   Future<void> finish(bool discard) async {
     final ok = await showDialog<bool>(
@@ -487,9 +485,11 @@ class _CampaignDetailState extends State<CampaignDetail>
               secondary: true,
             ),
           ],
-          ActionButton('Actualizar detalle', reload, secondary: true),
         ],
         retry: reload,
+
+        load: load,
+        autoRefresh: !busy,
       ),
     ],
   );

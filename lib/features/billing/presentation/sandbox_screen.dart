@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/domain/failure.dart';
 import '../../../core/presentation/ui.dart';
+import '../../../core/presentation/automatic_refresh.dart';
 import '../../../core/presentation/workspace_ui.dart';
 import '../application/billing_commands.dart';
 import '../application/paypal_links.dart';
@@ -85,7 +88,24 @@ class PendingBillingPanel extends StatefulWidget {
 }
 
 class _PendingBillingPanelState extends State<PendingBillingPanel>
-    with FormStateActions<PendingBillingPanel> {
+    with
+        FormStateActions<PendingBillingPanel>,
+        AutomaticRefresh<PendingBillingPanel> {
+  @override
+  bool get automaticRefreshEnabled =>
+      !busy && !widget.commands.busy && widget.commands.pending != null;
+  @override
+  Future<void> refreshAutomatically() async {
+    final generation = refreshGeneration;
+    await widget.commands.consultPending();
+    if (automaticRefreshVisible && generation == refreshGeneration) {
+      widget.reload();
+    }
+  }
+
+  @override
+  void automaticRefreshFailed(Object failure) =>
+      setState(() => error = errorText(failure));
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.commands,
@@ -117,16 +137,6 @@ class _PendingBillingPanelState extends State<PendingBillingPanel>
                       if (mounted) widget.reload();
                     }
                   }),
-          ),
-          ActionButton(
-            'Consultar estado sin repetir el envío',
-            blocked
-                ? null
-                : () => run(() async {
-                    await widget.commands.consultPending();
-                    if (mounted) widget.reload();
-                  }),
-            secondary: true,
           ),
           if ([
                 BillingAction.fund,
@@ -189,6 +199,18 @@ class _BillingWorkspaceState extends State<BillingWorkspace>
   Future<BillingAuthorization?>? authorization;
   Future<Subscription>? subscription;
   Future<List<SubscriptionPlan>>? plans;
+  Timer? refreshTimer;
+  bool refreshing = false;
+  int revision = 0;
+  bool get canRefresh =>
+      mounted &&
+      !busy &&
+      widget.commands.loaded &&
+      !widget.commands.busy &&
+      widget.commands.isActive() &&
+      widget.commands.expiresAt.isAfter(DateTime.now()) &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+      ModalRoute.of(context)?.isCurrent == true;
   bool get enabled =>
       !busy &&
       widget.commands.loaded &&
@@ -199,6 +221,7 @@ class _BillingWorkspaceState extends State<BillingWorkspace>
     super.initState();
     widget.commands.addListener(changed);
     WidgetsBinding.instance.addObserver(this);
+    scheduleRefresh();
     Future.microtask(() {
       if (mounted) initialize();
     });
@@ -210,6 +233,7 @@ class _BillingWorkspaceState extends State<BillingWorkspace>
 
   @override
   void dispose() {
+    refreshTimer?.cancel();
     widget.commands.removeListener(changed);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -220,6 +244,7 @@ class _BillingWorkspaceState extends State<BillingWorkspace>
     if (mounted) reload();
   });
   void reload() {
+    revision++;
     setState(() {
       methods = repository.methods(methodPage);
       final id = widget.commands.authorizationId ?? widget.authorizationId;
@@ -234,11 +259,73 @@ class _BillingWorkspaceState extends State<BillingWorkspace>
     });
   }
 
+  void scheduleRefresh() {
+    refreshTimer?.cancel();
+    refreshTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      refreshPending();
+    });
+  }
+
+  Future<void> refreshPending() async {
+    if (!canRefresh || refreshing || authorization == null) return;
+    refreshing = true;
+    final currentRevision = revision;
+    try {
+      var waiting = true;
+      BillingAuthorization? previous;
+      try {
+        previous = await authorization;
+        final current = await subscription;
+        waiting =
+            previous?.terminal == false ||
+            const {
+              'PREPARING',
+              'APPROVAL_PENDING',
+              'PAYMENT_PENDING',
+              'CANCEL_PENDING',
+            }.contains(current?.status);
+      } on Object {
+        // Si falló la consulta anterior, vuelve a leer sin repetir la operación.
+      }
+      if (!waiting || !canRefresh || currentRevision != revision) return;
+      if (widget.commands.pending?.resource != null) {
+        await widget.commands.consultPending();
+      }
+      if (!canRefresh || currentRevision != revision) return;
+      final id = widget.commands.authorizationId ?? widget.authorizationId;
+      final nextAuthorization = id == null
+          ? null
+          : await repository.authorization(id);
+      if (!canRefresh || currentRevision != revision) return;
+      final nextSubscription = widget.brand
+          ? await repository.currentSubscription()
+          : null;
+      if (!canRefresh || currentRevision != revision) return;
+      final nextMethods = await repository.methods(methodPage);
+      if (!canRefresh || currentRevision != revision) return;
+      setState(() {
+        error = null;
+        authorization = Future.value(nextAuthorization);
+        methods = Future.value(nextMethods);
+        if (nextSubscription != null) {
+          subscription = Future.value(nextSubscription);
+        }
+        if (previous?.status != nextAuthorization?.status) usable = null;
+      });
+    } on Object catch (failure) {
+      if (canRefresh && currentRevision == revision) {
+        setState(() => error = errorText(failure));
+      }
+    } finally {
+      refreshing = false;
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed &&
-        !busy &&
-        ModalRoute.of(context)?.isCurrent == true) {
+    refreshTimer?.cancel();
+    if (state == AppLifecycleState.resumed) scheduleRefresh();
+    if (state == AppLifecycleState.resumed && canRefresh && !refreshing) {
       run(() async {
         await widget.commands.checkBrowserReturn();
         if (mounted) reload();
@@ -391,11 +478,6 @@ class _BillingWorkspaceState extends State<BillingWorkspace>
                       )
                     : null,
               ),
-            ActionButton(
-              'Consultar autorización',
-              busy ? null : reload,
-              secondary: true,
-            ),
           ],
           retry: reload,
         ),
@@ -421,16 +503,6 @@ class _BillingWorkspaceState extends State<BillingWorkspace>
                             )
                           : null,
                     ),
-                  ActionButton(
-                    'Actualizar suscripción',
-                    busy || widget.commands.busy
-                        ? null
-                        : () => run(() async {
-                            await repository.refreshSubscription(value.id!);
-                            if (mounted) reload();
-                          }),
-                    secondary: true,
-                  ),
                   if ([
                     'APPROVAL_PENDING',
                     'CANCEL_PENDING',
@@ -571,7 +643,6 @@ class _BillingWorkspaceState extends State<BillingWorkspace>
           ],
           retry: reload,
         ),
-      ActionButton('Actualizar', busy ? null : reload, secondary: true),
     ],
   );
 }
@@ -587,6 +658,7 @@ class SubscriptionDetail extends StatelessWidget {
       AsyncContent(
         repository.subscription(id),
         (value) => subscriptionFacts(value),
+        load: () => repository.subscription(id),
       ),
     ],
   );
@@ -612,6 +684,18 @@ class _CompensationScreenState extends State<CompensationScreen>
   Future<BillingCompensation>? value;
   Future<List<BillingMethod>>? methods;
   String? selectedMethod;
+  Timer? refreshTimer;
+  bool refreshing = false;
+  int revision = 0;
+  bool get canRefresh =>
+      mounted &&
+      !busy &&
+      widget.commands.loaded &&
+      !widget.commands.busy &&
+      widget.commands.isActive() &&
+      widget.commands.expiresAt.isAfter(DateTime.now()) &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+      ModalRoute.of(context)?.isCurrent == true;
   bool get enabled =>
       !busy &&
       widget.commands.loaded &&
@@ -622,6 +706,7 @@ class _CompensationScreenState extends State<CompensationScreen>
     super.initState();
     widget.commands.addListener(changed);
     WidgetsBinding.instance.addObserver(this);
+    scheduleRefresh();
     Future.microtask(() {
       if (mounted) initialize();
     });
@@ -633,6 +718,7 @@ class _CompensationScreenState extends State<CompensationScreen>
 
   @override
   void dispose() {
+    refreshTimer?.cancel();
     widget.commands.removeListener(changed);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -642,11 +728,60 @@ class _CompensationScreenState extends State<CompensationScreen>
     await widget.commands.restore();
     if (mounted) reload();
   });
-  void reload() => setState(() {
-    value = repository.compensation(widget.collaboration);
-    methods = null;
-  });
+  void reload() {
+    revision++;
+    setState(() {
+      value = repository.compensation(widget.collaboration);
+      methods = null;
+    });
+  }
+
+  void scheduleRefresh() {
+    refreshTimer?.cancel();
+    refreshTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      refreshPending();
+    });
+  }
+
+  Future<void> refreshPending() async {
+    if (!canRefresh || refreshing || value == null) return;
+    refreshing = true;
+    final currentRevision = revision;
+    try {
+      var waiting = true;
+      try {
+        final current = await value;
+        waiting =
+            current != null &&
+            current.paymentApplicable &&
+            !current.paid &&
+            const {
+              'AWAITING_COMPANY_APPROVAL',
+              'CAPTURE_PENDING',
+              'FUNDED',
+              'PAYOUT_PENDING',
+            }.contains(current.status);
+      } on Object {
+        // Reintenta la lectura cuando no se pudo obtener el estado anterior.
+      }
+      if (!waiting || !canRefresh || currentRevision != revision) return;
+      final checked = await repository.compensation(widget.collaboration);
+      if (!canRefresh || currentRevision != revision) return;
+      setState(() {
+        error = null;
+        value = Future.value(checked);
+      });
+    } on Object catch (failure) {
+      if (canRefresh && currentRevision == revision) {
+        setState(() => error = errorText(failure));
+      }
+    } finally {
+      refreshing = false;
+    }
+  }
+
   Future<void> refresh() => run(() async {
+    revision++;
     final returned = await widget.commands.checkBrowserReturn();
     final record = returned?.compensation;
     final checked = record?.collaboration == widget.collaboration
@@ -660,9 +795,9 @@ class _CompensationScreenState extends State<CompensationScreen>
   });
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed &&
-        !busy &&
-        ModalRoute.of(context)?.isCurrent == true) {
+    refreshTimer?.cancel();
+    if (state == AppLifecycleState.resumed) scheduleRefresh();
+    if (state == AppLifecycleState.resumed && canRefresh && !refreshing) {
       refresh();
     }
   }
@@ -829,17 +964,15 @@ class _CompensationScreenState extends State<CompensationScreen>
               ),
             ],
             if (widget.brand)
-              ActionButton(
-                'Ir a medios de pago',
-                () =>
-                    openPage(context, BillingWorkspace(widget.commands, true)),
-                secondary: true,
-              ),
-            ActionButton(
-              'Actualizar estado del envío',
-              busy || widget.commands.busy ? null : refresh,
-              secondary: true,
-            ),
+              ActionButton('Ir a medios de pago', () async {
+                await Navigator.push<void>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => BillingWorkspace(widget.commands, true),
+                  ),
+                );
+                if (mounted) reload();
+              }, secondary: true),
             ActionButton(
               'Historial financiero',
               () => openPage(
@@ -865,11 +998,6 @@ class _CompensationScreenState extends State<CompensationScreen>
                   ),
                 ),
               ),
-              secondary: true,
-            ),
-            ActionButton(
-              'Consultar estado',
-              busy ? null : reload,
               secondary: true,
             ),
           ],

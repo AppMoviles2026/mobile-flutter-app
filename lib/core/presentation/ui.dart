@@ -1,4 +1,7 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show SynchronousFuture;
+
+import 'automatic_refresh.dart';
 
 import '../domain/failure.dart';
 
@@ -281,27 +284,110 @@ class Notice extends StatelessWidget {
   );
 }
 
-class AsyncContent<T> extends StatelessWidget {
-  const AsyncContent(this.future, this.builder, {super.key, this.retry});
+class AsyncContent<T> extends StatefulWidget {
+  const AsyncContent(
+    this.future,
+    this.builder, {
+    super.key,
+    this.retry,
+    this.load,
+    this.autoRefresh = true,
+  });
   final Future<T> future;
   final List<Widget> Function(T) builder;
   final VoidCallback? retry;
+  final Future<T> Function()? load;
+  final bool autoRefresh;
+
+  @override
+  State<AsyncContent<T>> createState() => _AsyncContentState<T>();
+}
+
+class _AsyncContentState<T> extends State<AsyncContent<T>>
+    with AutomaticRefresh<AsyncContent<T>> {
+  late Future<T> current = track(widget.future);
+  bool completed = false;
+  int revision = 0;
+  Object? refreshFailure;
+
+  Future<T> track(Future<T> future) async {
+    final request = revision;
+    try {
+      return await future;
+    } finally {
+      if (mounted && request == revision) completed = true;
+    }
+  }
+
+  @override
+  bool get automaticRefreshAvailable => widget.load != null;
+  @override
+  bool get automaticRefreshEnabled => widget.autoRefresh && completed;
+
+  @override
+  void didUpdateWidget(covariant AsyncContent<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.future != oldWidget.future) {
+      revision++;
+      completed = false;
+      refreshFailure = null;
+      current = track(widget.future);
+    }
+  }
+
+  @override
+  Future<void> refreshAutomatically() async {
+    final request = revision;
+    final generation = refreshGeneration;
+    final T value;
+    try {
+      value = await widget.load!();
+    } on Object {
+      if (request != revision ||
+          generation != refreshGeneration ||
+          !widget.autoRefresh) {
+        return;
+      }
+      rethrow;
+    }
+    if (!automaticRefreshVisible ||
+        !widget.autoRefresh ||
+        request != revision ||
+        generation != refreshGeneration) {
+      return;
+    }
+    setState(() {
+      refreshFailure = null;
+      current = SynchronousFuture(value);
+    });
+  }
+
+  @override
+  void automaticRefreshFailed(Object failure) {
+    setState(() => refreshFailure = failure);
+  }
 
   @override
   Widget build(BuildContext context) => FutureBuilder<T>(
-    future: future,
+    future: current,
     builder: (_, state) {
       if (state.connectionState != ConnectionState.done) {
         return const LinearProgressIndicator();
       }
       if (state.hasError) {
-        return Notice(errorText(state.error!), retry: retry, error: true);
+        return Notice(
+          errorText(state.error!),
+          retry: widget.retry,
+          error: true,
+        );
       }
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (final widget in builder(state.data as T))
-            Padding(padding: const EdgeInsets.only(bottom: 10), child: widget),
+          if (refreshFailure != null)
+            Notice(errorText(refreshFailure!), error: true),
+          for (final child in widget.builder(state.data as T))
+            Padding(padding: const EdgeInsets.only(bottom: 10), child: child),
         ],
       );
     },

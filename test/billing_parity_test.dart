@@ -568,6 +568,7 @@ void main() {
   }
 
   testWidgets('billing methods have working server pagination', (tester) async {
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
     final indices = <int>[];
     final client = MockClient((request) async {
       if (request.url.path.endsWith('/billing')) {
@@ -605,6 +606,7 @@ void main() {
   testWidgets(
     'leaving and reopening billing recovers the old subscription and chosen method',
     (tester) async {
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
       final payloads = <String>[];
       var failed = true;
       var currentPlan = 'plan';
@@ -674,6 +676,7 @@ void main() {
   testWidgets(
     'returning from PayPal refreshes compensation without initiating or confirming payment',
     (tester) async {
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
       final posts = <String>[];
       final client = MockClient((request) async {
         if (request.method == 'POST') {
@@ -691,6 +694,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
       expect(posts, hasLength(1));
@@ -704,6 +709,7 @@ void main() {
   testWidgets(
     'incidents block financial actions while history remains accessible',
     (tester) async {
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
       final client = MockClient(
         (request) async => reads(request, payment: compensation(incidents: 1)),
       );
@@ -724,4 +730,157 @@ void main() {
       expect(find.text('1 incidencias abiertas'), findsOneWidget);
     },
   );
+
+  testWidgets('linking updates automatically and stops after completion', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.binding.setSurfaceSize(const Size(500, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    var linked = false;
+    var authorizationReads = 0;
+    final posts = <String>[];
+    final client = MockClient((request) async {
+      if (request.method == 'POST') posts.add(request.url.path);
+      if (request.url.path.endsWith('/authorizations/authorization')) {
+        authorizationReads++;
+        return response(
+          authorization(status: linked ? 'LINKED' : 'PENDING_APPROVAL'),
+        );
+      }
+      if (request.url.path.endsWith('/billing')) {
+        return response(
+          page(
+            linked ? [method(purpose: 'PAYOUT')] : [],
+            total: linked ? 1 : 0,
+          ),
+        );
+      }
+      return reads(request);
+    });
+    addTearDown(client.close);
+    final journal = commands(client, BillingMemoryStore(), brand: false);
+    await journal.restore();
+    journal.authorizationId = 'authorization';
+    await tester.pumpWidget(
+      MaterialApp(home: BillingWorkspace(journal, false)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Pendiente de aprobación'), findsOneWidget);
+    linked = true;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('Vinculada'), findsOneWidget);
+    expect(find.text('PayPal method'), findsOneWidget);
+    expect(find.text('Consultar autorización'), findsNothing);
+    expect(find.text('Actualizar'), findsNothing);
+    final completedReads = authorizationReads;
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    expect(authorizationReads, completedReads);
+    expect(posts, isEmpty);
+  });
+
+  testWidgets('subscription approval updates automatically using reads only', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.binding.setSurfaceSize(const Size(500, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    var active = false;
+    var subscriptionReads = 0;
+    final posts = <String>[];
+    final client = MockClient((request) async {
+      if (request.method == 'POST') posts.add(request.url.path);
+      if (request.url.path.endsWith('/subscription')) {
+        subscriptionReads++;
+        return response(
+          subscription(status: active ? 'ACTIVE' : 'APPROVAL_PENDING'),
+        );
+      }
+      return reads(request);
+    });
+    addTearDown(client.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: BillingWorkspace(commands(client, BillingMemoryStore()), true),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Beneficios pendientes'), findsOneWidget);
+    active = true;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('Beneficios activos'), findsOneWidget);
+    expect(find.text('Actualizar suscripción'), findsNothing);
+    final completedReads = subscriptionReads;
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    expect(subscriptionReads, completedReads);
+    expect(posts, isEmpty);
+  });
+
+  testWidgets('payment polling pauses in background and stops once paid', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.binding.setSurfaceSize(const Size(500, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    var paid = false;
+    var compensationReads = 0;
+    final posts = <String>[];
+    final client = MockClient((request) async {
+      final payment = compensation(
+        status: paid ? 'PAID' : 'PAYOUT_PENDING',
+        funded: true,
+        paid: paid,
+      );
+      if (request.method == 'POST') {
+        posts.add(request.url.path);
+        return response(payment);
+      }
+      if (request.url.path.endsWith('/compensation')) compensationReads++;
+      return reads(request, payment: payment);
+    });
+    addTearDown(client.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CompensationScreen(
+          commands(client, BillingMemoryStore()),
+          'collaboration',
+          true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(compensationReads, 2);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump(const Duration(seconds: 10));
+    expect(compensationReads, 2);
+    expect(posts, isEmpty);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(posts, [endsWith('/payment/refresh')]);
+
+    paid = true;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Pagada '), findsOneWidget);
+    expect(find.text('Actualizar estado del envío'), findsNothing);
+    final completedReads = compensationReads;
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    expect(compensationReads, completedReads);
+    expect(posts, hasLength(1));
+  });
 }

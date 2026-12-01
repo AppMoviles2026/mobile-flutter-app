@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/domain/failure.dart';
 import '../../../core/presentation/ui.dart';
+import '../../../core/presentation/automatic_refresh.dart';
 import '../application/manage_business_profile.dart';
 import '../domain/business_profile.dart';
 
@@ -14,12 +15,41 @@ class BusinessProfileScreen extends StatefulWidget {
 }
 
 class _BusinessProfileScreenState extends State<BusinessProfileScreen>
-    with FormStateActions<BusinessProfileScreen> {
+    with
+        FormStateActions<BusinessProfileScreen>,
+        AutomaticRefresh<BusinessProfileScreen> {
   final name = TextEditingController();
   final description = TextEditingController();
   final category = TextEditingController();
   final location = TextEditingController();
   BusinessProfile? profile, latest;
+  bool get dirty =>
+      profile != null &&
+      (name.text != profile!.name ||
+          description.text != profile!.description ||
+          category.text != profile!.category ||
+          location.text != profile!.location);
+  @override
+  bool get automaticRefreshEnabled => !busy && !dirty && latest == null;
+  @override
+  Future<void> refreshAutomatically() async {
+    final generation = refreshGeneration;
+    final value = await widget.useCase.load();
+    if (automaticRefreshVisible &&
+        generation == refreshGeneration &&
+        !busy &&
+        !dirty &&
+        latest == null) {
+      setState(() {
+        fill(value);
+        error = null;
+      });
+    }
+  }
+
+  @override
+  void automaticRefreshFailed(Object failure) =>
+      setState(() => error = errorText(failure));
 
   @override
   void initState() {
@@ -112,7 +142,8 @@ class _BusinessProfileScreenState extends State<BusinessProfileScreen>
           ),
         ActionButton('Guardar perfil', busy || latest != null ? null : save),
       ],
-      ActionButton('Recargar perfil', busy ? null : load, secondary: true),
+      if (profile == null)
+        ActionButton('Reintentar carga', busy ? null : load, secondary: true),
     ],
   );
 }

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../application/application_workspace.dart';
 
 import '../../../core/presentation/ui.dart';
+import '../../../core/presentation/automatic_refresh.dart';
 import '../../../core/domain/failure.dart';
 import '../domain/campaign.dart';
 import 'campaign_screens.dart';
@@ -21,8 +22,9 @@ class _ProposalListState extends State<ProposalList> {
   late Future<PagedResult<Proposal>> items = widget.model.applications
       .applications(index);
 
-  void reload() =>
-      setState(() => items = widget.model.applications.applications(index));
+  void reload() => setState(() {
+    items = widget.model.applications.applications(index);
+  });
 
   @override
   Widget build(BuildContext context) => Screen(
@@ -56,10 +58,11 @@ class _ProposalListState extends State<ProposalList> {
               index = value;
               reload();
             },
-            refresh: reload,
           ),
         ],
         retry: reload,
+
+        load: () => widget.model.applications.applications(index),
       ),
     ],
   );
@@ -85,7 +88,9 @@ class _ProposalDetailState extends State<ProposalDetail>
     return editor.latest ?? editor.base ?? remote;
   }
 
-  void reload() => setState(() => details = load());
+  void reload() => setState(() {
+    details = load();
+  });
 
   Future<void> cancel(Proposal proposal) async {
     final ok = await showDialog<bool>(
@@ -178,13 +183,11 @@ class _ProposalDetailState extends State<ProposalDetail>
             ),
             secondary: true,
           ),
-          ActionButton(
-            'Verificar estado',
-            busy ? null : reload,
-            secondary: true,
-          ),
         ],
         retry: reload,
+
+        load: load,
+        autoRefresh: !busy,
       ),
     ],
   );
@@ -201,12 +204,30 @@ class ProposalForm extends StatefulWidget {
 }
 
 class _ProposalFormState extends State<ProposalForm>
-    with FormStateActions<ProposalForm> {
+    with FormStateActions<ProposalForm>, AutomaticRefresh<ProposalForm> {
   late final ApplicationWorkspace editor = widget.model.proposal(
     widget.campaign?.id ?? widget.proposal!.campaignId,
   );
   late final message = TextEditingController();
   bool loading = true;
+  @override
+  bool get automaticRefreshEnabled =>
+      !busy && !loading && (editor.pending != null || error != null);
+  @override
+  Future<void> refreshAutomatically() => run(() async {
+    final generation = refreshGeneration;
+    await editor.load();
+    if (automaticRefreshVisible && generation == refreshGeneration) {
+      setState(() {
+        error = null;
+        if (message.text != editor.message) message.text = editor.message;
+      });
+    }
+  });
+
+  @override
+  void automaticRefreshFailed(Object failure) =>
+      setState(() => error = errorText(failure));
 
   @override
   void initState() {
@@ -226,16 +247,6 @@ class _ProposalFormState extends State<ProposalForm>
       loading = false;
       message.text = editor.message;
     });
-  });
-
-  Future<void> verify() => run(() async {
-    await editor.load();
-    if (mounted) {
-      setState(() {
-        loading = false;
-        message.text = editor.message;
-      });
-    }
   });
 
   Future<void> submit() => run(() async {
@@ -397,7 +408,6 @@ class _ProposalFormState extends State<ProposalForm>
                 ? null
                 : submit,
           ),
-        ActionButton('Verificar estado', busy ? null : verify, secondary: true),
       ],
     );
   }

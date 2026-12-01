@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/domain/failure.dart';
 import '../../../core/presentation/ui.dart';
+import '../../../core/presentation/automatic_refresh.dart';
 import '../application/manage_profile.dart';
 import '../domain/identity.dart';
 import 'session_view_model.dart';
@@ -67,7 +68,7 @@ class ProfileEditor extends StatefulWidget {
 }
 
 class _ProfileEditorState extends State<ProfileEditor>
-    with FormStateActions<ProfileEditor> {
+    with FormStateActions<ProfileEditor>, AutomaticRefresh<ProfileEditor> {
   late final profile = ManageProfile(
     widget.model.authentication.identity,
     widget.model.session!.token,
@@ -81,6 +82,28 @@ class _ProfileEditorState extends State<ProfileEditor>
   ];
   final entries = List.generate(labels.length, (_) => TextEditingController());
   bool loaded = false;
+  List<String>? savedValues;
+  bool get dirty =>
+      savedValues != null &&
+      entries.indexed.any((entry) => entry.$2.text != savedValues![entry.$1]);
+
+  @override
+  bool get automaticRefreshEnabled => !busy && !dirty;
+  @override
+  Future<void> refreshAutomatically() async {
+    final generation = refreshGeneration;
+    final value = await profile.load();
+    if (automaticRefreshVisible &&
+        generation == refreshGeneration &&
+        !busy &&
+        !dirty) {
+      show(value);
+    }
+  }
+
+  @override
+  void automaticRefreshFailed(Object failure) =>
+      setState(() => error = errorText(failure));
 
   @override
   void initState() {
@@ -96,10 +119,14 @@ class _ProfileEditorState extends State<ProfileEditor>
       value.audience,
       value.location,
     ];
+    savedValues = values;
     for (var index = 0; index < values.length; index++) {
       entries[index].text = values[index];
     }
-    setState(() => loaded = true);
+    setState(() {
+      loaded = true;
+      error = null;
+    });
   }
 
   Future<void> load() => run(() async {
@@ -147,11 +174,12 @@ class _ProfileEditorState extends State<ProfileEditor>
           ),
         ActionButton('Guardar perfil', busy ? null : save),
       ],
-      ActionButton(
-        loaded ? 'Descartar cambios y recargar' : 'Volver a cargar',
-        busy ? null : load,
-        secondary: true,
-      ),
+      if (!loaded || dirty)
+        ActionButton(
+          loaded ? 'Descartar cambios' : 'Reintentar carga',
+          busy ? null : load,
+          secondary: true,
+        ),
     ],
   );
 }
@@ -251,8 +279,7 @@ class SocialViewModel extends ChangeNotifier {
       }
       status = switch (result.status) {
         'SUCCEEDED' => 'Cuenta vinculada correctamente.',
-        'PENDING' =>
-          'La autorización sigue pendiente. Puedes comprobarla nuevamente.',
+        'PENDING' => 'La autorización sigue pendiente. El estado se verifica automáticamente.',
         'EXPIRED' => 'El intento venció. Inicia una nueva autorización.',
         'CANCELLED' ||
         'REJECTED' => 'La autorización fue cancelada o rechazada.',
@@ -299,7 +326,13 @@ class SocialScreen extends StatefulWidget {
 class _SocialScreenState extends State<SocialScreen>
     with FormStateActions<SocialScreen> {
   late Future<List<SocialAccount>> accounts;
-  void reload() => setState(() => accounts = widget.model.load());
+  void reload() => setState(() {
+    accounts = widget.model.load();
+  });
+  Future<List<SocialAccount>> checkAccounts() async {
+    await widget.model.resumePending();
+    return widget.model.load();
+  }
 
   @override
   void initState() {
@@ -336,16 +369,15 @@ class _SocialScreenState extends State<SocialScreen>
             ),
         ],
         retry: reload,
+
+        load: checkAccounts,
+        autoRefresh: !busy,
       ),
       for (final platform in SocialPlatform.values)
         Panel(
           platform.label,
           children: [
             if (widget.model.pending[platform] case final attempt?) ...[
-              ActionButton(
-                'Verificar autorización',
-                busy ? null : () => run(() => widget.model.check(attempt.id)),
-              ),
               ActionButton(
                 'Volver al navegador',
                 busy ? null : () => run(() => widget.model.reopen(attempt)),
@@ -358,7 +390,6 @@ class _SocialScreenState extends State<SocialScreen>
               ),
           ],
         ),
-      ActionButton('Actualizar cuentas', busy ? null : reload, secondary: true),
     ],
   );
 }
